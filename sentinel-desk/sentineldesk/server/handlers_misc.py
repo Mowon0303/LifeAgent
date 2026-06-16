@@ -139,15 +139,13 @@ def handle_email_visual_upload(h: "Handler", parsed: "ParseResult") -> None:
     }
     if result.warnings:
         metadata["parser_warnings"] = ",".join(result.warnings)
-    note = str(body.get("note") or "").strip()
-    body_text = note or "User uploaded an image as local visual email evidence."
     message = EmailMessage(
         message_id=message_id,
         thread_id=f"visual-upload-{digest}",
-        sender="local-upload@lifeagent.local",
-        subject=str(body.get("subject") or "Uploaded image evidence"),
+        sender="local-evidence@lifeagent.local",
+        subject="Image evidence",
         received_at=now,
-        body_text=body_text,
+        body_text="Local visual evidence provided by user.",
         attachment_texts=(result.text,),
         attachment_names=(filename,),
         attachment_metadata=(metadata,),
