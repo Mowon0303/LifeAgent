@@ -31,8 +31,19 @@ def load_email_messages(path: str) -> list[EmailMessage]:
 
 def cmd_ask(args: argparse.Namespace) -> int:
     paths = paths_from_args(args)
+    persist_paths = paths
+    if args.email_json and not getattr(args, "home", None):
+        persist_paths = None
+    else:
+        ensure_dirs(paths)
     messages = load_email_messages(args.email_json) if args.email_json else stored_email_messages(paths)
-    answer = answer_with_workflow(args.question, provider=load_model_provider(paths), messages=messages, registry=default_tool_registry(paths), paths=paths)
+    answer = answer_with_workflow(
+        args.question,
+        provider=load_model_provider(paths),
+        messages=messages,
+        registry=default_tool_registry(persist_paths),
+        paths=persist_paths,
+    )
     print_json(
         {
             "intent": answer.intent.value,

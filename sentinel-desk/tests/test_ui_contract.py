@@ -155,6 +155,7 @@ TASK_EVIDENCE_SOURCE_FIELDS = {
     "received_at",
     "body_preview",
     "attachment_names",
+    "attachment_metadata",
     "attachment_count",
     "matched_facts",
     "fact_count",

@@ -272,6 +272,11 @@ def _message_from_stored_row(row: dict[str, Any], *, preserve_source_labels: boo
         body_text=str(row.get("body_text") or ""),
         attachment_texts=tuple(str(item) for item in row.get("attachment_texts") or ()),
         attachment_names=tuple(str(item) for item in row.get("attachment_names") or ()),
+        attachment_metadata=tuple(
+            {str(key): str(value) for key, value in item.items()}
+            for item in row.get("attachment_metadata") or ()
+            if isinstance(item, dict)
+        ),
         source_type=source_type,
         trust_label=trust_label,
         labels=tuple(str(item) for item in row.get("labels") or ()),
@@ -294,10 +299,24 @@ def _stored_source_labels(row: dict[str, Any]) -> tuple[str, str]:
 def _message_from_dict(item: dict[str, Any], index: int, *, base_dir: Path) -> EmailMessage:
     attachment_texts = list(item.get("attachment_texts") or [])
     attachment_names = list(item.get("attachment_names") or [])
+    attachment_metadata = [
+        {str(key): str(value) for key, value in metadata.items()}
+        for metadata in item.get("attachment_metadata") or []
+        if isinstance(metadata, dict)
+    ]
+    while len(attachment_metadata) < len(attachment_texts):
+        attachment_metadata.append({})
     for attachment in parse_attachment_files(tuple(item.get("attachment_paths") or []), base_dir=base_dir):
         attachment_names.append(attachment.name)
-        if attachment.text:
-            attachment_texts.append(attachment.text)
+        metadata = {
+            "attachment_name": attachment.name,
+            "content_type": attachment.content_type,
+            **{str(key): str(value) for key, value in attachment.metadata.items()},
+        }
+        if attachment.warnings:
+            metadata["parser_warnings"] = ",".join(str(warning) for warning in attachment.warnings)
+        attachment_metadata.append(metadata)
+        attachment_texts.append(attachment.text)
     return EmailMessage(
         message_id=str(item.get("message_id") or item.get("id") or f"message-{index}"),
         thread_id=str(item.get("thread_id") or item.get("thread") or "default"),
@@ -307,6 +326,7 @@ def _message_from_dict(item: dict[str, Any], index: int, *, base_dir: Path) -> E
         body_text=str(item.get("body_text") or item.get("body") or ""),
         attachment_texts=tuple(attachment_texts),
         attachment_names=tuple(attachment_names),
+        attachment_metadata=tuple(attachment_metadata),
         source_type=str(item.get("source_type") or "email"),
         trust_label=str(item.get("trust_label") or "email_unverified"),
         labels=tuple(str(label) for label in item.get("labels") or ()),

@@ -16,6 +16,7 @@ from .config import Paths
 from .extract import Extraction, extract_page, utc_now
 from .policy import VerticalPolicy, load_policy, policy_for_kind
 from .reports import write_redacted_json, write_report
+from .vision.ocr import ocr_image_bytes
 
 
 @dataclass(frozen=True)
@@ -175,6 +176,31 @@ def evidence_bundle(
     }
 
 
+def visual_observation_for_capture(capture: Capture, extraction: Extraction) -> dict[str, Any] | None:
+    if not capture.screenshot or not _should_try_screenshot_ocr(extraction):
+        return None
+    result = ocr_image_bytes(capture.screenshot)
+    return {
+        "source": "portal_screenshot_ocr",
+        "modality": "portal_screenshot_ocr",
+        "trust_label": "visual_derived_needs_review",
+        "needs_verification": True,
+        "text_preview": result.text[:1000],
+        "confidence": result.confidence,
+        "warnings": list(result.warnings),
+        "parser": result.parser,
+    }
+
+
+def _should_try_screenshot_ocr(extraction: Extraction) -> bool:
+    reasons = [str(item) for item in extraction.health.get("reasons", [])]
+    if any(reason.startswith(("login_required:", "bot_blocked:", "server_error:")) for reason in reasons):
+        return False
+    if "page_text_too_short" in reasons:
+        return True
+    return extraction.health.get("state") == "ok" and extraction.status.get("value") == "unknown"
+
+
 def run_target(paths: Paths, target: dict[str, Any]) -> dict[str, Any]:
     run_id = uuid4().hex[:12]
     captured_at = utc_now()
@@ -211,6 +237,9 @@ def run_target(paths: Paths, target: dict[str, Any]) -> dict[str, Any]:
     if screenshot_path:
         screenshot_path.write_bytes(capture.screenshot or b"")
     evidence = evidence_bundle(target=target, previous=previous, extraction=extraction, alert=alert, captured_at=captured_at)
+    visual_observation = visual_observation_for_capture(capture, extraction)
+    if visual_observation is not None:
+        evidence["visual_observation"] = visual_observation
     evidence["artifacts"] = {
         "html_path": str(html_path),
         "text_path": str(text_path),

@@ -34,7 +34,7 @@ Portals remain useful as fallback tools when an email says the official state is
 ## User Flow
 
 1. The user ingests Gmail-style evidence or a local email export.
-2. LifeAgent extracts deadline, amount, and action facts from message and attachment text.
+2. LifeAgent extracts deadline, amount, and action facts from message text plus text, PDF, image, and scanned-PDF attachments.
 3. The calendar view shows verified deadlines as local drafts by date.
 4. The user asks a latest-fact question such as "What is my latest deadline?"
 5. The assistant searches stored evidence and tool outputs before answering.
@@ -48,7 +48,7 @@ Portals remain useful as fallback tools when an email says the official state is
 Email Intelligence Layer
   - local email JSON ingest
   - Gmail readonly connector boundary
-  - attachment parsing
+  - attachment parsing with optional local OCR for images and scanned PDFs
   - deadline, amount, action extraction
 
 SentinelDesk Reliability Core
@@ -105,6 +105,7 @@ The project treats safety as product behavior, not a later cleanup step:
 - Retrieved documents are treated as untrusted content.
 - Redacted reports and ZIP packages remove emails, URLs, local paths, attachment names, invitees, connector cursors, and secret-like values.
 - Release packaging excludes runtime artifacts, caches, local databases, screenshots, recordings, and share packages.
+- OCR-derived image, scanned-PDF, and screenshot facts are labeled as visual evidence, carry parser warnings/confidence, and require user verification before they influence high-confidence automation.
 
 ## Evidence
 
@@ -112,9 +113,10 @@ Current public checkpoint:
 
 | Claim | Evidence |
 | --- | --- |
-| Extraction is regression-tested | 144-case golden email extraction eval |
+| Extraction is regression-tested | 146-case golden email extraction eval, including visual attachment surrogate cases |
 | Raw extraction is clean on current synthetic set | deadline, amount, and action are all P=1.000 / R=1.000 / F1=1.000 |
-| Behavior is covered beyond extraction | 309 unittest cases |
+| Visual evidence is safety-gated | OCR-derived facts stay below high confidence and show provenance metadata in task evidence |
+| Behavior is covered beyond extraction | 445 unittest cases |
 | Demo does not need private data | synthetic Gmail-style and portal fixtures |
 | Share output is privacy-checked | redacted-output privacy audit passes |
 | Public release excludes runtime artifacts | source release package + extracted release audit pass |

@@ -11,6 +11,7 @@ from .base import _email_fact_dict, _json, decode_rows, open_db
 def upsert_email_message(paths: Paths, *, message: Any, facts: Iterable[Any], ingested_at: str) -> int:
     attachment_names = list(getattr(message, "attachment_names", ()) or ())
     attachment_texts = list(getattr(message, "attachment_texts", ()) or ())
+    attachment_metadata = [dict(item) for item in (getattr(message, "attachment_metadata", ()) or ())]
     labels = list(getattr(message, "labels", ()) or ())
     list_unsubscribe = str(getattr(message, "list_unsubscribe", "") or "")
     fact_payload = [_email_fact_dict(fact) for fact in facts]
@@ -22,6 +23,7 @@ def upsert_email_message(paths: Paths, *, message: Any, facts: Iterable[Any], in
         str(getattr(message, "body_text", "")),
         _json(attachment_names),
         _json(attachment_texts),
+        _json(attachment_metadata),
         _json(labels),
         list_unsubscribe,
         _json(fact_payload),
@@ -38,7 +40,7 @@ def upsert_email_message(paths: Paths, *, message: Any, facts: Iterable[Any], in
                 """
                 UPDATE email_messages
                 SET thread_id = ?, sender = ?, subject = ?, received_at = ?, body_text = ?,
-                    attachment_names_json = ?, attachment_texts_json = ?,
+                    attachment_names_json = ?, attachment_texts_json = ?, attachment_metadata_json = ?,
                     labels_json = ?, list_unsubscribe = ?,
                     facts_json = ?, ingested_at = ?
                 WHERE message_id = ?
@@ -50,11 +52,11 @@ def upsert_email_message(paths: Paths, *, message: Any, facts: Iterable[Any], in
             """
             INSERT INTO email_messages(
                 thread_id, sender, subject, received_at, body_text,
-                attachment_names_json, attachment_texts_json,
+                attachment_names_json, attachment_texts_json, attachment_metadata_json,
                 labels_json, list_unsubscribe,
                 facts_json, ingested_at, message_id
             )
-            VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+            VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
             """,
             values,
         )

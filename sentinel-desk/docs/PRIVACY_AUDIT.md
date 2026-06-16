@@ -59,6 +59,7 @@ A clean release tree must contain:
 
 - no SQLite databases
 - no screenshot image artifacts
+- no raw image or scanned-document artifacts
 - no redacted or raw evidence JSON artifacts
 - no generated report HTML artifacts
 - no share ZIP packages
@@ -86,6 +87,8 @@ Before sharing:
 - do not include `__pycache__/`
 - do not include `recordings/`
 - do not include real portal URLs
-- do not include cookies, DOM dumps, screenshots, local databases, traces, raw evidence, or local artifacts
+- do not include cookies, DOM dumps, screenshots, raw image attachments, scanned documents, local databases, traces, raw evidence, or local artifacts
 
 Public demos should use only synthetic fixtures under `fixtures/portals/`.
+
+OCR-derived evidence may appear only as redacted structured text, metadata, warnings, and confidence values. Raw images, screenshots, local image paths, and scanned-document files remain outside public release and share packages.

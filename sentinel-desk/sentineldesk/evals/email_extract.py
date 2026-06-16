@@ -212,6 +212,11 @@ def _case_from_dict(raw: dict[str, Any], *, source: str) -> GoldenCase:
         body_text=str(message_raw.get("body_text") or ""),
         attachment_texts=tuple(message_raw.get("attachment_texts") or ()),
         attachment_names=tuple(message_raw.get("attachment_names") or ()),
+        attachment_metadata=tuple(
+            {str(key): str(value) for key, value in item.items()}
+            for item in message_raw.get("attachment_metadata") or ()
+            if isinstance(item, dict)
+        ),
         source_type="golden_eval",
         trust_label="golden_fixture",
     )
@@ -428,9 +433,9 @@ def render_markdown_report(report: EvalReport) -> str:
     lines.append("")
     lines.append(
         "Precision per confidence bucket. Retained deadline and amount facts are calibrated "
-        "above the high-confidence threshold after false-positive filters run, so the low "
-        "bucket is expected to be empty unless a future extractor adds intentionally "
-        "uncertain retained facts."
+        "above the high-confidence threshold after false-positive filters run, except "
+        "OCR-derived visual facts, which are intentionally capped below the threshold "
+        "until a reviewer verifies the source."
     )
     lines.append("")
     lines.append("| Kind | High bucket precision (n) | Low bucket precision (n) |")

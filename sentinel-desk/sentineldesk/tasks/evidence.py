@@ -79,6 +79,7 @@ def _task_source_detail(task: dict[str, Any], message: dict[str, Any]) -> dict[s
     message_id = str(message.get("message_id") or "")
     attachment_names = [str(item) for item in message.get("attachment_names", [])]
     attachment_texts = list(message.get("attachment_texts", []) or [])
+    attachment_metadata = _attachment_metadata(message)
     # Dedupe by (kind, value): an email that names the same amount twice
     # ("$998 ... Price Match Benefit $998") otherwise lists it twice in evidence.
     facts = _dedupe_evidence_facts([
@@ -95,6 +96,7 @@ def _task_source_detail(task: dict[str, Any], message: dict[str, Any]) -> dict[s
         "received_at": str(message.get("received_at") or ""),
         "body_preview": _clip(str(message.get("body_text") or ""), 1200),
         "attachment_names": attachment_names,
+        "attachment_metadata": attachment_metadata,
         "attachment_count": max(len(attachment_names), len(attachment_texts)),
         "matched_facts": facts,
         "fact_count": len(facts),
@@ -109,6 +111,7 @@ def _calendar_source_detail(
     message_id = str(message.get("message_id") or "")
     attachment_names = [str(item) for item in message.get("attachment_names", [])]
     attachment_texts = list(message.get("attachment_texts", []) or [])
+    attachment_metadata = _attachment_metadata(message)
     facts = [
         _evidence_fact(fact)
         for fact in message.get("facts", [])
@@ -131,6 +134,7 @@ def _calendar_source_detail(
         "received_at": str(message.get("received_at") or ""),
         "body_preview": _clip(str(message.get("body_text") or ""), 5000),
         "attachment_names": attachment_names,
+        "attachment_metadata": attachment_metadata,
         "attachment_count": max(len(attachment_names), len(attachment_texts)),
         "matched_facts": facts,
         "fact_count": len(facts),
@@ -176,6 +180,7 @@ def _fact_matches_task(fact: dict[str, Any], *, kind: str, source_refs: set[str]
 
 
 def _evidence_fact(fact: dict[str, Any]) -> dict[str, Any]:
+    metadata = fact.get("metadata") if isinstance(fact.get("metadata"), dict) else {}
     return {
         "kind": str(fact.get("kind") or ""),
         "value": str(fact.get("value") or ""),
@@ -184,7 +189,30 @@ def _evidence_fact(fact: dict[str, Any]) -> dict[str, Any]:
         "source_id": str(fact.get("source_id") or ""),
         "source_type": str(fact.get("source_type") or ""),
         "received_at": str(fact.get("received_at") or ""),
+        "modality": str(metadata.get("evidence_modality") or ""),
+        "parser": str(metadata.get("parser") or ""),
+        "parser_warnings": str(metadata.get("parser_warnings") or ""),
+        "ocr_confidence": str(metadata.get("ocr_confidence") or ""),
+        "needs_verification": str(metadata.get("needs_verification") or "").lower() == "true",
     }
+
+
+def _attachment_metadata(message: dict[str, Any]) -> list[dict[str, str]]:
+    details: list[dict[str, str]] = []
+    for item in message.get("attachment_metadata") or []:
+        if not isinstance(item, dict):
+            continue
+        details.append(
+            {
+                "modality": str(item.get("modality") or ""),
+                "content_type": str(item.get("content_type") or ""),
+                "parser": str(item.get("parser") or ""),
+                "parser_warnings": str(item.get("parser_warnings") or ""),
+                "ocr_confidence": str(item.get("ocr_confidence") or ""),
+                "needs_verification": str(item.get("trust_label") or "") == "visual_derived_needs_review",
+            }
+        )
+    return details
 
 
 def _dedupe_evidence_facts(facts: list[dict[str, Any]]) -> list[dict[str, Any]]:

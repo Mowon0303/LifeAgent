@@ -13,6 +13,7 @@ class EmailMessage:
     body_text: str
     attachment_texts: tuple[str, ...] = ()
     attachment_names: tuple[str, ...] = ()
+    attachment_metadata: tuple[dict[str, str], ...] = ()
     source_type: str = "email"
     trust_label: str = "email_unverified"
     # Provider-side routing signals (Gmail labelIds, the List-Unsubscribe

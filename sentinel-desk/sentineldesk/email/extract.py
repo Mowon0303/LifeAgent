@@ -11,6 +11,10 @@ from .models import EmailFact, EmailMessage
 from .extract_patterns import *  # noqa: F401,F403 -- shared extraction patterns/constants
 
 
+VISUAL_FACT_CONFIDENCE_CAP = 0.74
+VISUAL_ATTACHMENT_MODALITIES = {"image_ocr", "scanned_pdf_ocr"}
+
+
 def find_messages(messages: Iterable[EmailMessage], query: str, *, limit: int = 20) -> list[EmailMessage]:
     terms = [term.lower() for term in re.findall(r"[a-zA-Z0-9_$.-]+", query) if term.strip()]
     all_messages = list(messages)
@@ -42,17 +46,19 @@ def extract_email_facts(message: EmailMessage, *, deadline_gate: DeadlineGate | 
             continue
         if deadline_gate is not None and not deadline_gate(message, deadline):
             continue
+        value = str(deadline["date_text"])
+        metadata = _metadata(message, evidence=str(deadline["context"]), value=value)
         facts.append(
             EmailFact(
                 kind="deadline",
-                value=str(deadline["date_text"]),
+                value=value,
                 source_id=message.source_id,
                 source_type=message.source_type,
                 trust_label=message.trust_label,
                 evidence=str(deadline["context"]),
-                confidence=float(deadline["confidence"]),
+                confidence=_fact_confidence(float(deadline["confidence"]), metadata),
                 received_at=message.received_at,
-                metadata=_metadata(message),
+                metadata=metadata,
             )
         )
     for match in AMOUNT_RE.finditer(text):
@@ -60,6 +66,7 @@ def extract_email_facts(message: EmailMessage, *, deadline_gate: DeadlineGate | 
         context = _context(text, match.start(), match.end())
         if not _amount_context_allowed(text, match.start(), match.end(), amount, context, message):
             continue
+        metadata = _metadata(message, evidence=context, value=amount)
         facts.append(
             EmailFact(
                 kind="amount",
@@ -68,9 +75,9 @@ def extract_email_facts(message: EmailMessage, *, deadline_gate: DeadlineGate | 
                 source_type=message.source_type,
                 trust_label=message.trust_label,
                 evidence=context,
-                confidence=_amount_confidence(text, match.start()),
+                confidence=_fact_confidence(_amount_confidence(text, match.start()), metadata),
                 received_at=message.received_at,
-                metadata=_metadata(message),
+                metadata=metadata,
             )
         )
     for match in SPELLED_AMOUNT_RE.finditer(text):
@@ -79,17 +86,19 @@ def extract_email_facts(message: EmailMessage, *, deadline_gate: DeadlineGate | 
             continue
         if _promotional_message_without_payment_obligation(message, context):
             continue
+        value = normalize_text(match.group(0))
+        metadata = _metadata(message, evidence=context, value=value)
         facts.append(
             EmailFact(
                 kind="amount",
-                value=normalize_text(match.group(0)),
+                value=value,
                 source_id=message.source_id,
                 source_type=message.source_type,
                 trust_label=message.trust_label,
                 evidence=context,
-                confidence=HIGH_CUE_AMOUNT_CONFIDENCE,
+                confidence=_fact_confidence(HIGH_CUE_AMOUNT_CONFIDENCE, metadata),
                 received_at=message.received_at,
-                metadata=_metadata(message),
+                metadata=metadata,
             )
         )
     suppress_promo_actions = _promotional_message_without_user_action(message)
@@ -100,6 +109,8 @@ def extract_email_facts(message: EmailMessage, *, deadline_gate: DeadlineGate | 
         action = normalize_text(match.group(0))
         if not _action_context_allowed(text, match.start(), verb, action):
             continue
+        evidence = _context(text, match.start(), match.end())
+        metadata = _metadata(message, evidence=evidence, value=action)
         facts.append(
             EmailFact(
                 kind="action",
@@ -107,10 +118,10 @@ def extract_email_facts(message: EmailMessage, *, deadline_gate: DeadlineGate | 
                 source_id=message.source_id,
                 source_type=message.source_type,
                 trust_label=message.trust_label,
-                evidence=_context(text, match.start(), match.end()),
-                confidence=0.68,
+                evidence=evidence,
+                confidence=_fact_confidence(0.68, metadata),
                 received_at=message.received_at,
-                metadata=_metadata(message),
+                metadata=metadata,
             )
         )
     return _dedup_facts(facts)
@@ -278,14 +289,60 @@ def _commerce_notification_without_user_deadline(message: EmailMessage, context:
     return bool(COMMERCE_DATE_CONTEXT_RE.search(combined) or COMMERCE_NOTIFICATION_RE.search(subject_body))
 
 
-def _metadata(message: EmailMessage) -> dict[str, str]:
-    return {
+def _metadata(message: EmailMessage, *, evidence: str = "", value: str = "") -> dict[str, str]:
+    metadata = {
         "subject": message.subject,
         "sender": message.sender,
         "source_type": message.source_type,
         "trust_label": message.trust_label,
         "attachment_names": ", ".join(message.attachment_names),
     }
+    metadata.update(_visual_attachment_metadata(message, evidence=evidence, value=value))
+    return metadata
+
+
+def _fact_confidence(confidence: float, metadata: dict[str, str]) -> float:
+    if metadata.get("evidence_modality") in VISUAL_ATTACHMENT_MODALITIES:
+        return min(confidence, VISUAL_FACT_CONFIDENCE_CAP)
+    return confidence
+
+
+def _visual_attachment_metadata(message: EmailMessage, *, evidence: str, value: str) -> dict[str, str]:
+    evidence_norm = normalize_text(_remove_invisible_number_separators(_visible_message_text(evidence))).casefold()
+    value_norm = normalize_text(_remove_invisible_number_separators(str(value or ""))).casefold()
+    for index, raw_metadata in enumerate(message.attachment_metadata):
+        metadata = {str(key): str(item) for key, item in dict(raw_metadata).items()}
+        modality = metadata.get("modality", "")
+        if modality not in VISUAL_ATTACHMENT_MODALITIES:
+            continue
+        attachment_text = message.attachment_texts[index] if index < len(message.attachment_texts) else ""
+        attachment_norm = normalize_text(_remove_invisible_number_separators(_visible_message_text(attachment_text))).casefold()
+        if not attachment_norm:
+            continue
+        value_hit = bool(value_norm and value_norm in attachment_norm)
+        evidence_hit = bool(evidence_norm and (evidence_norm in attachment_norm or _substantial_overlap(evidence_norm, attachment_norm)))
+        if not (value_hit or evidence_hit):
+            continue
+        return {
+            "evidence_modality": modality,
+            "evidence_source_type": "email_attachment_ocr",
+            "evidence_trust_label": metadata.get("trust_label", "visual_derived_needs_review"),
+            "attachment_name": metadata.get("attachment_name", ""),
+            "attachment_content_type": metadata.get("content_type", ""),
+            "parser": metadata.get("parser", ""),
+            "ocr_confidence": metadata.get("ocr_confidence", ""),
+            "parser_warnings": metadata.get("parser_warnings", ""),
+            "needs_verification": "true",
+        }
+    return {}
+
+
+def _substantial_overlap(needle: str, haystack: str) -> bool:
+    terms = [term for term in re.findall(r"[a-z0-9$.,/-]+", needle.casefold()) if len(term) >= 3]
+    if not terms:
+        return False
+    hits = sum(1 for term in terms if term in haystack)
+    return hits >= max(2, len(terms) // 2)
 
 
 def _context(text: str, start: int, end: int, window: int = 90) -> str:

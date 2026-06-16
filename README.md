@@ -34,13 +34,13 @@ Agent layer:
 - **Tools:** email search, stored evidence reads, portal capture fallback, local calendar draft/export boundaries.
 - **LangChain/LangGraph:** optional orchestration layer for route/tools/finalize workflow metadata and model-swappable tool routing.
 - **RAG:** local SQLite-backed trusted document search for policy/rule explanation; retrieved prompt-injection text is sanitized.
-- **Eval:** 144-case golden email extraction set plus unit tests for orchestration, privacy, redaction, confirmation gates, and package shapes.
+- **Eval:** 146-case golden email extraction set, including visual attachment surrogate cases, plus unit tests for orchestration, privacy, redaction, confirmation gates, and package shapes.
 
 ## Current Evidence
 
-- `309` unittest cases pass.
+- `445` unittest cases pass.
 - Golden extraction eval: raw deadline, amount, and action are all `P=1.000 / R=1.000 / F1=1.000` on the current synthetic set.
-- High-confidence eval: deadline and amount are both `P=1.000 / R=1.000 / F1=1.000`; action confidence is intentionally flat until ranking needs action-specific tiers.
+- High-confidence eval: deadline is `P=1.000 / R=0.984 / F1=0.992` and amount is `P=1.000 / R=0.987 / F1=0.993`; OCR-derived visual facts are intentionally capped below the high-confidence layer until user review.
 - Redacted Gmail-first readiness package shape is regression-tested.
 - The local assistant exposes an explicit Gmail readonly sync/retry control with external-read labeling and redacted failure diagnostics.
 - Daily landing workflow creates 4 synthetic messages, 8 extracted facts, 3 local calendar drafts, 7 grouped reviewable tasks, and a local audit record without external writes.
@@ -50,7 +50,7 @@ Agent layer:
 - The assistant shows a local-only Gmail first-run readiness checklist for OAuth env shape, optional dependencies, stored cursor, local evidence, and the next safe command.
 - Gmail sync failures are classified into redacted local diagnostics with safe recovery commands, without returning raw OAuth errors, tokens, account IDs, cursors, or query text.
 - Calendar assistant exposes amount/action task review cards with local-only `done`, `needs_verification`, `reviewed`, and `ignored` actions.
-- Task cards can expand local source evidence from SQLite before review, including matched facts and a bounded email body preview, without refreshing Gmail or writing audit events.
+- Task cards can expand local source evidence from SQLite before review, including matched facts, OCR provenance warnings when present, and a bounded email body preview, without refreshing Gmail or writing audit events.
 - Task queues can be filtered by saved view/kind/status, sorted by priority/due date/recent activity, and navigated with previous/current/next controls, backed by `/api/tasks?view=&sort=&kind=&status=&limit=`.
 - Task priority scores surface high-risk deadlines, low-confidence items, explicit `needs_verification` work, and payment/action context before low-risk review noise.
 - Saved task views expose repeat review slices for `needs_verification`, `payments`, `deadlines_soon`, and `recently_changed`.
@@ -133,7 +133,7 @@ These checks require no real Gmail account, browser cookies, portal credentials,
 
 ## Privacy Boundary
 
-Do not commit runtime state, real portal URLs, screenshots, DOM dumps, cookies, traces, OAuth tokens, local databases, or share ZIPs. Public demos use only synthetic fixtures under `sentinel-desk/fixtures/` and `sentinel-desk/evals/golden/`.
+Do not commit runtime state, real portal URLs, screenshots, DOM dumps, cookies, traces, OAuth tokens, local databases, raw images, scanned documents, or share ZIPs. Public demos use only synthetic fixtures under `sentinel-desk/fixtures/` and `sentinel-desk/evals/golden/`.
 
 Before sharing source publicly:
 

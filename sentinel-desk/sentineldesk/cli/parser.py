@@ -38,6 +38,7 @@ from .commands_inspect import (
     cmd_eval_agent_routing,
     cmd_eval_calendar_slots,
     cmd_eval_email_extract,
+    cmd_eval_visual_parse,
     cmd_model_calls,
     cmd_model_status,
 )
@@ -230,6 +231,11 @@ def build_parser() -> argparse.ArgumentParser:
     eval_email.add_argument("--report-md", help="Write a Markdown eval report to this path")
     eval_email.add_argument("--json", action="store_true", help="Print the full JSON report")
     eval_email.set_defaults(func=cmd_eval_email_extract)
+
+    eval_visual = evals_sub.add_parser("visual-parse", help="Parse local image/PDF fixtures through the optional OCR path")
+    eval_visual.add_argument("--fixture-dir", default="evals/visual", help="Directory containing local image/PDF fixtures")
+    eval_visual.add_argument("--json", action="store_true", help="Print the full JSON report")
+    eval_visual.set_defaults(func=cmd_eval_visual_parse)
 
     def _add_eval_model_args(parser: Any) -> None:
         parser.add_argument("--provider", default="local", help="local (keyword-only) or ollama")

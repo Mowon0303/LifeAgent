@@ -22,16 +22,18 @@ EXPECTED_CATEGORIES = {
     "edge_cases",
     "negatives",
     "adversarial",
+    "visual_attachment",
 }
 
-# Regression floors sit just below the measured baseline (2026-06-12 after
+# Regression floors sit just below the measured baseline (2026-06-16 after
 # relative-deadline, date-form, deadline false-positive filters,
 # extraction-cap/stuffing handling, non-dollar/spelled-out amount,
 # high/low-confidence amount false-positive filters, semantic amount/source-trust filters,
 # action-lexicon support, and retained-fact confidence calibration:
 # raw deadline P=1.000/R=1.000, raw amount P=1.000/R=1.000,
 # raw action P=1.000/R=1.000,
-# high-conf deadline P=1.000/R=1.000, high-conf amount P=1.000/R=1.000).
+# high-conf deadline P=1.000/R=0.984, high-conf amount P=1.000/R=0.987 after
+# OCR-derived visual facts were intentionally capped below the high-confidence threshold).
 # A failure here means extraction quality regressed or the golden set drifted;
 # improvements should raise these floors deliberately.
 RAW_FLOORS = {
@@ -40,8 +42,12 @@ RAW_FLOORS = {
     "action": {"precision": 0.99, "recall": 0.99},
 }
 HIGH_CONFIDENCE_FLOORS = {
-    "deadline": {"precision": 0.99, "recall": 0.99},
-    "amount": {"precision": 0.99, "recall": 0.99},
+    "deadline": {"precision": 0.99, "recall": 0.98},
+    "amount": {"precision": 0.99, "recall": 0.98},
+}
+EXPECTED_LOW_CONFIDENCE_VISUAL_FACTS = {
+    "deadline": 2,
+    "amount": 1,
 }
 
 
@@ -56,7 +62,8 @@ class GoldenSetIntegrityTests(unittest.TestCase):
             self.assertTrue(case.message.searchable_text.strip())
         self.assertEqual(set(categories), EXPECTED_CATEGORIES)
         for category, count in categories.items():
-            self.assertGreaterEqual(count, 8, f"category {category} is too small")
+            floor = 2 if category == "visual_attachment" else 8
+            self.assertGreaterEqual(count, floor, f"category {category} is too small")
 
     def test_case_ids_are_unique(self) -> None:
         cases = load_golden_cases(GOLDEN_DIR)
@@ -96,7 +103,7 @@ class EmailExtractEvalGateTests(unittest.TestCase):
                 tally.recall, floors["recall"], f"high_confidence.{kind} recall regressed"
             )
 
-    def test_retained_deadline_and_amount_facts_enter_high_bucket(self) -> None:
+    def test_retained_non_visual_deadline_and_amount_facts_enter_high_bucket(self) -> None:
         for kind in ("deadline", "amount"):
             high = self.report.confidence_buckets["high"][kind]
             low = self.report.confidence_buckets["low"][kind]
@@ -106,10 +113,11 @@ class EmailExtractEvalGateTests(unittest.TestCase):
                 0,
                 f"{kind}: confidence >= {HIGH_CONFIDENCE_THRESHOLD} bucket should keep retained facts",
             )
+            self.assertEqual(low.false_positives, 0, f"{kind}: low-confidence bucket should stay precise")
             self.assertEqual(
-                low.true_positives + low.false_positives,
-                0,
-                f"{kind}: retained facts should not remain below the high-confidence threshold",
+                low.true_positives,
+                EXPECTED_LOW_CONFIDENCE_VISUAL_FACTS[kind],
+                f"{kind}: only OCR-derived visual facts should remain below the high-confidence threshold",
             )
 
     def test_action_confidence_is_flat_by_construction(self) -> None:

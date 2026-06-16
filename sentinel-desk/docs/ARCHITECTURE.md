@@ -16,7 +16,7 @@ That split keeps the assistant useful without letting an LLM or RAG path decide 
 
 ```mermaid
 flowchart LR
-  email["Email and attachments<br>Gmail, local exports, PDFs"] --> extractEmail["Email intelligence<br>deadline, amount, action extraction"]
+  email["Email and attachments<br>Gmail, local exports, PDFs,<br>images and scanned PDFs"] --> extractEmail["Email intelligence<br>deadline, amount, action extraction"]
   docs["Trusted docs and prior evidence"] --> rag["RAG knowledge layer<br>policy lookup and trust-weighted retrieval"]
   portal["Optional portal/CDP target"] --> sentinel["SentinelDesk core<br>capture, health, diff, fail-loud alert"]
 
@@ -44,10 +44,10 @@ flowchart LR
 
 ## Data Flow
 
-1. Email sync or local JSON ingest loads messages and attachments.
-2. The email layer extracts deadline, amount, and required-action facts with source IDs.
+1. Email sync or local JSON ingest loads messages and attachments. Text, HTML, and text-layer PDFs are parsed directly; image attachments and scanned PDFs use the optional local OCR path when installed.
+2. The email layer extracts deadline, amount, and required-action facts with source IDs. OCR-derived facts keep `visual_derived_needs_review` provenance and are capped below the high-confidence threshold until reviewed.
 3. If the latest fact is missing, stale, or conflicting, the assistant checks stored email/calendar/portal evidence and calls a verification tool such as `capture_latest_portal`.
-4. SentinelDesk captures the portal through a fixture, HTTP target, or dedicated Chrome DevTools tab, then runs health checks, fact extraction, deterministic diffing, and fail-loud classification.
+4. SentinelDesk captures the portal through a fixture, HTTP target, or dedicated Chrome DevTools tab, then runs health checks, fact extraction, deterministic diffing, and fail-loud classification. When a CDP screenshot exists and text/status parsing is weak, optional screenshot OCR is recorded as a low-trust visual observation; it never overrides login/captcha/maintenance uncertainty.
 5. RAG is used only for explanation over trusted docs, local evidence, and prior runs. Retrieval keeps source trust labels and ranking metadata. It does not override verified latest facts or trigger writes.
 6. Verified deadlines become calendar drafts with reminder policy, source citations, and uncertainty markers.
 7. Any external calendar write must pass a confirmation gate, dedupe/update before create when the remote client supports it, create a durable approval record, and reject confirmation replay.
@@ -91,6 +91,7 @@ Shipped 2026-06-12 as the product-landing loop on top of the existing evidence s
 | Daily landing | `daily run` and `/api/daily/summary` read stored state only; connector account IDs and cursors are redacted before display |
 | Acceptance | `acceptance first-run` uses only local synthetic fixtures and fails if any external network or write path is detected |
 | Portal capture | Treat login expiry, captcha, maintenance, bot walls, short pages, and parser uncertainty as `uncertain` |
+| Visual evidence | OCR from images, scanned PDFs, or screenshots is evidence coverage only; label it as needing verification and do not let it bypass confirmation gates |
 | High-stakes domains | Cite evidence and tell the user when an official source still needs manual verification |
 
 ## Failure Modes

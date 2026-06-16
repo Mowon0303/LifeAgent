@@ -70,6 +70,7 @@ CREATE TABLE IF NOT EXISTS email_messages (
     body_text TEXT NOT NULL,
     attachment_names_json TEXT NOT NULL,
     attachment_texts_json TEXT NOT NULL,
+    attachment_metadata_json TEXT NOT NULL DEFAULT '[]',
     labels_json TEXT NOT NULL DEFAULT '[]',
     list_unsubscribe TEXT NOT NULL DEFAULT '',
     facts_json TEXT NOT NULL,
@@ -245,6 +246,7 @@ def init_db(paths: Paths) -> None:
         conn.executescript(SCHEMA)
         _ensure_column(conn, "email_messages", "labels_json", "TEXT NOT NULL DEFAULT '[]'")
         _ensure_column(conn, "email_messages", "list_unsubscribe", "TEXT NOT NULL DEFAULT ''")
+        _ensure_column(conn, "email_messages", "attachment_metadata_json", "TEXT NOT NULL DEFAULT '[]'")
         _ensure_column(conn, "rag_chunks", "embedding_json", "TEXT NOT NULL DEFAULT ''")
         # Timed user-created events (deadlines are date-only; these stay empty for them).
         _ensure_column(conn, "calendar_drafts", "start_time", "TEXT NOT NULL DEFAULT ''")

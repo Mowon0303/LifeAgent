@@ -145,7 +145,7 @@ The CLI mirrors this with `sentineldesk tasks undo --audit-id ... --confirm --co
 
 ### GET `/api/tasks/evidence?task_id=` → task evidence drill-down
 
-Read-only source drill-down for a review task. Returns `{task_id, task, sources, source_count, external_network, external_writes_performed}`. Each source includes local email metadata (`message_id`, `thread_id`, `sender`, `subject`, `received_at`), `body_preview`, attachment counts/names, and `matched_facts` with `kind`, `value`, `confidence`, and evidence snippets. This endpoint does not write an audit event, refresh Gmail, or call any external system.
+Read-only source drill-down for a review task. Returns `{task_id, task, sources, source_count, external_network, external_writes_performed}`. Each source includes local email metadata (`message_id`, `thread_id`, `sender`, `subject`, `received_at`), `body_preview`, attachment counts/names/metadata, and `matched_facts` with `kind`, `value`, `confidence`, evidence snippets, and optional OCR provenance (`modality`, `parser`, `parser_warnings`, `ocr_confidence`, `needs_verification`). This endpoint does not write an audit event, refresh Gmail, or call any external system.
 
 ### GET `/api/daily/summary?task_limit=&calendar_limit=` → daily landing snapshot
 

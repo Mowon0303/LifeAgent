@@ -13,6 +13,7 @@ agent = ["langchain-core", "langgraph"]
 gmail = ["google-api-python-client", "google-auth", "google-auth-oauthlib"]
 calendar = ["google-api-python-client", "google-auth", "google-auth-oauthlib", "caldav"]
 integrations = ["google-api-python-client", "google-auth", "google-auth-oauthlib", "caldav"]
+vision = ["Pillow", "pytesseract", "pypdfium2"]
 
 [project.scripts]
 sentineldesk = "sentineldesk.cli:main"

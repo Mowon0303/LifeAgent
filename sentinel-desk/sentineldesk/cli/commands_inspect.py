@@ -101,3 +101,14 @@ def cmd_eval_email_extract(args: argparse.Namespace) -> int:
         if args.report_md:
             print(f"report: {args.report_md}")
     return 0
+
+
+def cmd_eval_visual_parse(args: argparse.Namespace) -> int:
+    from ..evals.visual_parse import evaluate_visual_parse, render_visual_parse_summary
+
+    report = evaluate_visual_parse(args.fixture_dir)
+    if args.json:
+        print_json(report.to_dict())
+    else:
+        print(render_visual_parse_summary(report))
+    return 0

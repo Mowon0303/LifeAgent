@@ -73,7 +73,7 @@ def default_tool_registry(paths: Paths | None = None) -> ToolRegistry:
     registry.register(
         ToolSpec(
             name="parse_attachments",
-            description="Parse local or email attachments for evidence.",
+            description="Parse local or email text, HTML, PDF, image, and scanned-PDF attachments for evidence.",
             capability="document_read",
             side_effect="none",
             requires_confirmation=False,
