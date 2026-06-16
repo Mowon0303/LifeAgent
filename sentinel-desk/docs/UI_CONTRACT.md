@@ -147,6 +147,12 @@ The CLI mirrors this with `sentineldesk tasks undo --audit-id ... --confirm --co
 
 Read-only source drill-down for a review task. Returns `{task_id, task, sources, source_count, external_network, external_writes_performed}`. Each source includes local email metadata (`message_id`, `thread_id`, `sender`, `subject`, `received_at`), `body_preview`, attachment counts/names/metadata, and `matched_facts` with `kind`, `value`, `confidence`, evidence snippets, and optional OCR provenance (`modality`, `parser`, `parser_warnings`, `ocr_confidence`, `needs_verification`). This endpoint does not write an audit event, refresh Gmail, or call any external system.
 
+### POST `/api/email/visual-upload` → local visual evidence ingest
+
+Composer image upload/paste endpoint. The UI sends JSON `{filename, content_type, data_url, note}` where `data_url` is a base64 `image/*` payload. The server runs local OCR, creates a local synthetic email-evidence row with `attachment_metadata.modality = "image_ocr"`, extracts deadline/amount/action facts, drafts local calendar candidates when dates are found, and returns `{status, mode, message_id, ocr, facts, ingest, daily_summary, external_network, external_writes_performed}`.
+
+This endpoint writes only local SQLite email/task/calendar-draft state and local audit rows. It does not call Gmail, send email, submit portals, or write external calendars. Raw image bytes are not included in public release/share packages; OCR-derived facts remain `needs_verification` visual evidence and stay below the high-confidence layer until reviewed.
+
 ### GET `/api/daily/summary?task_limit=&calendar_limit=` → daily landing snapshot
 
 Read-only daily landing summary for the assistant panel. It returns stored email counts, fact counts, grouped task queue counts and optional queue rows, local calendar draft counts and optional calendar items, redacted connector readiness, a Gmail first-run readiness checklist, local Gmail sync diagnostics, a local review receipt, safety flags, and safe next actions. This endpoint does **not** write a `daily.run` audit event; it is safe for page load and refresh polling.

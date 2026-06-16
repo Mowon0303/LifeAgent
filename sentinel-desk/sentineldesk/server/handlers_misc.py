@@ -2,6 +2,11 @@
 
 from __future__ import annotations
 
+import base64
+import binascii
+import hashlib
+import re
+from pathlib import Path
 from typing import TYPE_CHECKING
 from urllib.parse import parse_qs
 
@@ -11,8 +16,12 @@ from ..agent.rag_index import search_index
 from ..agent.tools import default_tool_registry
 from ..agent.workflow import answer_with_workflow
 from ..calendar.view import build_calendar_items
-from ..email.ingest import stored_email_messages
+from ..daily import build_daily_landing_summary
+from ..email.ingest import ingest_messages, stored_email_messages
+from ..email.models import EmailMessage
+from ..extract import utc_now
 from ..retention import plan_purge, purge, result_to_dict
+from ..vision.ocr import ocr_image_bytes
 from .helpers import sanitize_ask_history
 
 if TYPE_CHECKING:  # pragma: no cover - typing only
@@ -101,6 +110,80 @@ def handle_ask(h: "Handler", parsed: "ParseResult") -> None:
         h.send_json({"error": str(error)}, status=500)
 
 
+def handle_email_visual_upload(h: "Handler", parsed: "ParseResult") -> None:
+    body = h.read_json_body()
+    data_url = str(body.get("data_url") or body.get("image") or "").strip()
+    if not data_url:
+        h.send_json({"error": "data_url field required"}, status=400)
+        return
+    filename = _safe_upload_name(str(body.get("filename") or "uploaded-image.png"))
+    fallback_content_type = str(body.get("content_type") or "image/png")
+    try:
+        payload, content_type = _decode_image_payload(data_url, fallback_content_type=fallback_content_type)
+    except ValueError as error:
+        h.send_json({"error": str(error)}, status=400)
+        return
+    if len(payload) > 8 * 1024 * 1024:
+        h.send_json({"error": "image payload too large; limit is 8MB"}, status=413)
+        return
+
+    result = ocr_image_bytes(payload)
+    now = utc_now()
+    digest = hashlib.sha256(payload).hexdigest()[:12]
+    message_id = f"visual-upload-{now.replace(':', '').replace('+', 'z')}-{digest}"
+    metadata = {
+        "attachment_name": filename,
+        "content_type": content_type,
+        "trust_label": "visual_derived_needs_review",
+        **result.metadata(modality="image_ocr"),
+    }
+    if result.warnings:
+        metadata["parser_warnings"] = ",".join(result.warnings)
+    note = str(body.get("note") or "").strip()
+    body_text = note or "User uploaded an image as local visual email evidence."
+    message = EmailMessage(
+        message_id=message_id,
+        thread_id=f"visual-upload-{digest}",
+        sender="local-upload@lifeagent.local",
+        subject=str(body.get("subject") or "Uploaded image evidence"),
+        received_at=now,
+        body_text=body_text,
+        attachment_texts=(result.text,),
+        attachment_names=(filename,),
+        attachment_metadata=(metadata,),
+        source_type="email",
+        trust_label="email_evidence",
+    )
+    summary = ingest_messages(h.paths, [message], ingested_at=now)
+    row = next((item for item in db.list_email_messages(h.paths, limit=20) if item.get("message_id") == message_id), {})
+    facts = list(row.get("facts") or [])
+    daily_summary = build_daily_landing_summary(h.paths, task_limit=20, calendar_limit=20, actor="dashboard", record_audit=False)
+    h.send_json(
+        {
+            "status": "ready",
+            "mode": "visual_upload",
+            "message_id": message_id,
+            "filename": filename,
+            "content_type": content_type,
+            "ocr": {
+                "text_preview": result.text[:1000],
+                "text_length": len(result.text),
+                "confidence": result.confidence,
+                "warnings": list(result.warnings),
+                "parser": result.parser,
+                "modality": "image_ocr",
+                "needs_verification": True,
+            },
+            "facts": facts,
+            "fact_count": len(facts),
+            "ingest": summary,
+            "daily_summary": daily_summary,
+            "external_network": False,
+            "external_writes_performed": False,
+        }
+    )
+
+
 def handle_retention_purge(h: "Handler", parsed: "ParseResult") -> None:
     query = parse_qs(parsed.query)
     before = query.get("before", [""])[0]
@@ -120,3 +203,28 @@ def handle_retention_purge(h: "Handler", parsed: "ParseResult") -> None:
         h.send_json({"error": str(error)}, status=400)
     except Exception as error:  # noqa: BLE001 - fail-soft API surface
         h.send_json({"error": str(error)}, status=500)
+
+
+def _decode_image_payload(data_url: str, *, fallback_content_type: str) -> tuple[bytes, str]:
+    content_type = fallback_content_type if fallback_content_type.startswith("image/") else "image/png"
+    payload = data_url
+    match = re.match(r"^data:([^;,]+)?;base64,(.*)$", data_url, flags=re.DOTALL)
+    if match:
+        if match.group(1):
+            content_type = match.group(1)
+        payload = match.group(2)
+    if not content_type.startswith("image/"):
+        raise ValueError("only image uploads are supported")
+    try:
+        decoded = base64.b64decode(payload, validate=True)
+    except (binascii.Error, ValueError) as error:
+        raise ValueError("invalid base64 image payload") from error
+    if not decoded:
+        raise ValueError("image payload is empty")
+    return decoded, content_type
+
+
+def _safe_upload_name(filename: str) -> str:
+    name = Path(filename or "uploaded-image.png").name
+    name = re.sub(r"[^A-Za-z0-9._-]+", "-", name).strip(".-")
+    return name or "uploaded-image.png"

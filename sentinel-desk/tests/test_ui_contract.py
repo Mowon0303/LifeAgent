@@ -2,6 +2,7 @@ from __future__ import annotations
 
 import io
 import json
+import base64
 import tempfile
 import unittest
 from unittest import mock
@@ -14,6 +15,7 @@ from sentineldesk.agent.workflow import answer_with_workflow
 from sentineldesk.config import ensure_config, ensure_dirs, get_paths, project_root
 from sentineldesk.email.ingest import ingest_messages, load_email_json
 from sentineldesk.server import Handler
+from sentineldesk.vision.ocr import VisionOcrResult
 
 SAMPLE_EMAILS = project_root() / "fixtures" / "ui" / "sample_emails.json"
 FIXTURES_UI = project_root() / "fixtures" / "ui"
@@ -866,6 +868,62 @@ class AskContractTests(UiContractBase):
             self.assertTrue(citation.evidence)
 
 
+class VisualUploadContractTests(UiContractBase):
+    def test_visual_upload_requires_image_payload(self) -> None:
+        status, payload = self.json_request("POST", "/api/email/visual-upload", body="{}")
+        self.assertEqual(status, 400)
+        self.assertIn("data_url", payload["error"])
+
+    def test_visual_upload_ingests_ocr_evidence_and_metadata(self) -> None:
+        image_data = base64.b64encode(b"fake image bytes").decode("ascii")
+        with mock.patch(
+            "sentineldesk.server.handlers_misc.ocr_image_bytes",
+            return_value=VisionOcrResult(
+                "Utility Bill\nAmount due: $142.17\nPlease pay by July 8, 2026.",
+                confidence=0.91,
+                page_count=1,
+            ),
+        ):
+            status, result = self.json_request(
+                "POST",
+                "/api/email/visual-upload",
+                body=json.dumps(
+                    {
+                        "filename": "bill.png",
+                        "content_type": "image/png",
+                        "data_url": f"data:image/png;base64,{image_data}",
+                        "note": "uploaded from composer",
+                    }
+                ),
+            )
+        self.assertEqual(status, 200)
+        self.assertEqual(result["mode"], "visual_upload")
+        self.assertFalse(result["external_network"])
+        self.assertFalse(result["external_writes_performed"])
+        self.assertEqual(result["ocr"]["modality"], "image_ocr")
+        self.assertTrue(result["ocr"]["needs_verification"])
+        self.assertGreaterEqual(result["ingest"]["facts_extracted"], 3)
+        self.assertEqual(result["ingest"]["deadline_events_drafted"], 1)
+        amount = next(fact for fact in result["facts"] if fact["kind"] == "amount")
+        self.assertEqual(amount["value"], "$142.17")
+        self.assertLess(amount["confidence"], 0.75)
+        self.assertEqual(amount["metadata"]["evidence_modality"], "image_ocr")
+        self.assertEqual(amount["metadata"]["needs_verification"], "true")
+
+        message_source = f"email:{result['message_id']}"
+        status, tasks = self.json_request("GET", "/api/tasks?view=all&sort=priority&limit=1000")
+        self.assertEqual(status, 200)
+        upload_task = next(task for task in tasks if task["kind"] == "amount" and task["primary_source"] == message_source)
+        status, evidence = self.json_request("GET", f"/api/tasks/evidence?task_id={upload_task['task_id']}")
+        self.assertEqual(status, 200)
+        source = evidence["sources"][0]
+        self.assertEqual(source["attachment_metadata"][0]["modality"], "image_ocr")
+        self.assertTrue(source["attachment_metadata"][0]["needs_verification"])
+        fact = source["matched_facts"][0]
+        self.assertEqual(fact["modality"], "image_ocr")
+        self.assertTrue(fact["needs_verification"])
+
+
 class CalendarPageTests(UiContractBase):
     def test_root_serves_calendar_and_ops_serves_legacy_dashboard(self) -> None:
         status, _, body = self.request("GET", "/")
@@ -890,6 +948,8 @@ class CalendarPageTests(UiContractBase):
             'id="calBody"',
             'id="aiFeed"',
             'id="aiInput"',
+            'id="imageUploadButton"',
+            'id="imageFileInput"',
             'data-view="month"',
             'data-view="week"',
             'data-view="day"',
@@ -909,6 +969,7 @@ class CalendarPageTests(UiContractBase):
             "/api/tasks/review/history",
             "/api/tasks/review/undo",
             "/api/calendar/sync?destination=ics&confirm=1",
+            "/api/email/visual-upload",
             "/api/ask",
             'id="dailySummary"',
             'id="taskReviewQueue"',
@@ -952,6 +1013,8 @@ class CalendarPageTests(UiContractBase):
             "function receiptStatusText",
             "function gmailReadinessPanel",
             "function gmailSyncDiagnosticsPanel",
+            "function uploadVisualEvidenceFile",
+            "addEventListener('paste'",
         ):
             self.assertIn(marker, html)
 

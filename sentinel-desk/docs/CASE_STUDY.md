@@ -116,7 +116,7 @@ Current public checkpoint:
 | Extraction is regression-tested | 146-case golden email extraction eval, including visual attachment surrogate cases |
 | Raw extraction is clean on current synthetic set | deadline, amount, and action are all P=1.000 / R=1.000 / F1=1.000 |
 | Visual evidence is safety-gated | OCR-derived facts stay below high confidence and show provenance metadata in task evidence |
-| Behavior is covered beyond extraction | 445 unittest cases |
+| Behavior is covered beyond extraction | 447 unittest cases |
 | Demo does not need private data | synthetic Gmail-style and portal fixtures |
 | Share output is privacy-checked | redacted-output privacy audit passes |
 | Public release excludes runtime artifacts | source release package + extracted release audit pass |

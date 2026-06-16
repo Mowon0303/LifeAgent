@@ -288,8 +288,9 @@
   .dD-comp { padding:10px 16px 18px; }
   .dD-compbox { background:#FBF8F1; border:1px solid #E4DBC9; border-radius:13px; padding:11px 12px;
     display:flex; align-items:center; gap:11px; }
-  .dD-plus { width:26px; height:26px; border-radius:50%; background:#E6DECD; color:#8A7F6D; flex:none;
-    display:flex; align-items:center; justify-content:center; font-size:18px; line-height:1; }
+  .dD-plus { width:26px; height:26px; border-radius:50%; border:0; background:#E6DECD; color:#8A7F6D; flex:none;
+    display:flex; align-items:center; justify-content:center; font-size:18px; line-height:1; cursor:pointer; font-family:inherit; }
+  .dD-plus:hover { background:#DCD1BD; color:#5C5446; }
   .dD-compbox input { flex:1; font-size:14px; color:#393429; background:transparent; border:0; outline:none;
     font-family:'IBM Plex Sans',sans-serif; }
   .dD-compbox input::placeholder { color:#B3A893; }
@@ -399,8 +400,9 @@
     <div class="dD-feed" id="aiFeed"></div>
     <div class="dD-comp">
       <div class="dD-compbox">
-        <div class="dD-plus">+</div>
-        <input id="aiInput" placeholder="给 #日程助手 发消息…" autocomplete="off">
+        <button type="button" class="dD-plus" id="imageUploadButton" title="上传图片证据">+</button>
+        <input type="file" id="imageFileInput" accept="image/*" hidden>
+        <input id="aiInput" placeholder="发消息，或粘贴邮件截图…" autocomplete="off">
         <span class="dD-tools">⏎</span>
       </div>
     </div>
@@ -1773,16 +1775,33 @@
     sources.slice(0, 2).forEach(function (source) {
       var facts = source.matched_facts || [];
       var factHtml = facts.slice(0, 4).map(function (fact) {
+        var provenance = fact.modality
+          ? '<div class="src-meta">OCR extracted · ' + escapeHtml(fact.modality) +
+            (fact.parser ? ' · ' + escapeHtml(fact.parser) : '') +
+            (fact.ocr_confidence ? ' · OCR ' + escapeHtml(fact.ocr_confidence) : '') +
+            (fact.needs_verification ? ' · Needs verification' : '') + '</div>'
+          : '';
         return '<div class="dD-fact"><b>' + escapeHtml(TASK_KIND_LABEL[fact.kind] || fact.kind || 'fact') +
           '</b> ' + escapeHtml(fact.value || '') +
           '<div class="src-meta">置信 ' + Number(fact.confidence || 0).toFixed(2) +
-          (fact.evidence ? ' · ' + escapeHtml(clip(fact.evidence, 120)) : '') + '</div></div>';
+          (fact.evidence ? ' · ' + escapeHtml(clip(fact.evidence, 120)) : '') + '</div>' +
+          provenance + '</div>';
+      }).join('');
+      var attachmentHtml = (source.attachment_metadata || []).map(function (meta) {
+        if (!meta.modality && !meta.parser && !meta.parser_warnings) return '';
+        return '<div class="src-meta">附件 OCR · ' + escapeHtml(meta.modality || 'attachment') +
+          (meta.parser ? ' · ' + escapeHtml(meta.parser) : '') +
+          (meta.ocr_confidence ? ' · OCR ' + escapeHtml(meta.ocr_confidence) : '') +
+          (meta.needs_verification ? ' · Needs verification' : '') +
+          (meta.parser_warnings ? ' · warning: ' + escapeHtml(meta.parser_warnings) : '') +
+          '</div>';
       }).join('');
       html += '<div class="dD-embed evidence dD-evidence">' +
         '<div class="dD-task-kind">本地邮件证据 · ' + escapeHtml(task.task_id || '') + '</div>' +
         '<div class="src-title">' + escapeHtml(source.subject || '(no subject)') + '</div>' +
         '<div class="src-meta">' + escapeHtml(source.sender || '') + ' · ' + escapeHtml(source.received_at || '') +
         ' · ' + escapeHtml(source.message_id || '') + '</div>' +
+        attachmentHtml +
         (factHtml ? '<div class="dD-facts">' + factHtml + '</div>' : '') +
         (source.body_preview ? '<div class="body-preview">' + escapeHtml(source.body_preview) + '</div>' : '') +
         '</div>';
@@ -2635,6 +2654,91 @@
       .catch(function (err) { botMessage('<div class="dD-body uncertain">请求失败：' + escapeHtml(err) + '</div>'); });
   }
 
+  function readFileAsDataUrl(file) {
+    return new Promise(function (resolve, reject) {
+      var reader = new FileReader();
+      reader.onload = function () { resolve(String(reader.result || '')); };
+      reader.onerror = function () { reject(reader.error || new Error('read failed')); };
+      reader.readAsDataURL(file);
+    });
+  }
+
+  function visualUploadResultHtml(result) {
+    var ocr = result.ocr || {};
+    var facts = result.facts || [];
+    var factText = facts.length
+      ? facts.map(function (fact) {
+          return (TASK_KIND_LABEL[fact.kind] || fact.kind || 'fact') + ': ' + (fact.value || '') +
+            ' (' + Number(fact.confidence || 0).toFixed(2) + ')';
+        }).join(' · ')
+      : '没有抽到 deadline / amount / action。';
+    var warnings = (ocr.warnings || []).length ? ' · warning: ' + (ocr.warnings || []).join(', ') : '';
+    return '<div class="dD-body">图片已作为本地视觉证据写入。只写 SQLite/evidence/task，不访问外网、不写外部日历。</div>' +
+      '<div class="dD-embed task">' +
+      '<div class="dD-task-kind">OCR extracted · Needs verification</div>' +
+      '<div class="etitle">' + escapeHtml(result.filename || 'uploaded image') + '</div>' +
+      '<div class="esrc">OCR ' + Number(ocr.confidence || 0).toFixed(2) +
+        ' · ' + escapeHtml(ocr.parser || 'local_ocr') + warnings + '</div>' +
+      '<div class="enote">' + escapeHtml(factText) + '</div>' +
+      (ocr.text_preview ? '<div class="body-preview">' + escapeHtml(clip(ocr.text_preview, 360)) + '</div>' : '') +
+      '<div class="dD-tap-hint">新候选已进入任务/日历草稿，点击对应任务可查看证据。</div>' +
+      '</div>';
+  }
+
+  function uploadVisualEvidenceFile(file, source) {
+    if (!file) return;
+    if (!String(file.type || '').startsWith('image/')) {
+      showToast('只支持图片文件。');
+      return;
+    }
+    if (file.size > 8 * 1024 * 1024) {
+      showToast('图片太大，当前限制 8MB。');
+      return;
+    }
+    if (state.busy) {
+      showToast('助手正在处理上一条请求。');
+      return;
+    }
+    var input = document.getElementById('aiInput');
+    var note = input ? input.value.trim() : '';
+    state.busy = true;
+    userMessage((source === 'paste' ? '粘贴图片' : '上传图片') + '：' + (file.name || 'clipboard image'));
+    botMessage('<div class="dD-body">正在本地 OCR 这张图片，并把结果作为待确认视觉证据写入。</div>', { ghost: true });
+    readFileAsDataUrl(file)
+      .then(function (dataUrl) {
+        return fetch('/api/email/visual-upload', {
+          method: 'POST',
+          headers: { 'Content-Type': 'application/json' },
+          body: JSON.stringify({
+            filename: file.name || 'clipboard-image.png',
+            content_type: file.type || 'image/png',
+            data_url: dataUrl,
+            subject: 'Uploaded image evidence',
+            note: note
+          })
+        });
+      })
+      .then(function (r) { return r.json(); })
+      .then(function (result) {
+        if (result.error) throw new Error(result.error);
+        if (result.daily_summary) state.daily = result.daily_summary;
+        state.taskView = 'all';
+        state.taskGroup = 'unread';
+        state.taskCursor = 0;
+        state.emailCursor = 0;
+        return refresh().then(function () {
+          botMessage(visualUploadResultHtml(result));
+          offerNextTaskSuggestion({ scroll: true });
+        });
+      })
+      .catch(function (err) {
+        botMessage('<div class="dD-body uncertain">图片 OCR/写入失败：' + escapeHtml(err.message || err) + '</div>');
+      })
+      .finally(function () {
+        state.busy = false;
+      });
+  }
+
   // ---------- events ----------
   document.getElementById('calSeg').addEventListener('click', function (e) {
     var btn = e.target.closest('button[data-view]');
@@ -2791,7 +2895,34 @@
     if (btn.dataset.act === 'confirm') handleConfirm(eventId, wrap);
     else handleIgnore(eventId, wrap);
   });
-  document.getElementById('aiInput').addEventListener('keydown', function (e) {
+  var aiInput = document.getElementById('aiInput');
+  var imageFileInput = document.getElementById('imageFileInput');
+  document.getElementById('imageUploadButton').addEventListener('click', function () {
+    if (imageFileInput) imageFileInput.click();
+  });
+  if (imageFileInput) {
+    imageFileInput.addEventListener('change', function (e) {
+      var file = e.target.files && e.target.files[0];
+      if (file) uploadVisualEvidenceFile(file, 'upload');
+      e.target.value = '';
+    });
+  }
+  aiInput.addEventListener('paste', function (e) {
+    var items = e.clipboardData && e.clipboardData.items;
+    if (!items) return;
+    for (var i = 0; i < items.length; i += 1) {
+      var item = items[i];
+      if (item.kind === 'file' && String(item.type || '').startsWith('image/')) {
+        var file = item.getAsFile();
+        if (file) {
+          e.preventDefault();
+          uploadVisualEvidenceFile(file, 'paste');
+        }
+        return;
+      }
+    }
+  });
+  aiInput.addEventListener('keydown', function (e) {
     if (e.key !== 'Enter') return;
     var text = e.target.value.trim();
     if (!text) return;

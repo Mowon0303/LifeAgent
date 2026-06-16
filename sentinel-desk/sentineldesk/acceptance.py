@@ -168,7 +168,9 @@ def _external_boundaries_ok(summary: dict[str, Any]) -> bool:
 def _calendar_ui_wired(html: str) -> bool:
     required_markers = [
         "/api/daily/summary",
+        "/api/email/visual-upload",
         "/api/gmail/sync?confirm=1",
+        'id="imageUploadButton"',
         'data-act="gmail-sync"',
         'data-act="task-view"',
         'data-act="task-bulk-done"',

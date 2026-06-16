@@ -38,7 +38,7 @@ Agent layer:
 
 ## Current Evidence
 
-- `445` unittest cases pass.
+- `447` unittest cases pass.
 - Golden extraction eval: raw deadline, amount, and action are all `P=1.000 / R=1.000 / F1=1.000` on the current synthetic set.
 - High-confidence eval: deadline is `P=1.000 / R=0.984 / F1=0.992` and amount is `P=1.000 / R=0.987 / F1=0.993`; OCR-derived visual facts are intentionally capped below the high-confidence layer until user review.
 - Redacted Gmail-first readiness package shape is regression-tested.
