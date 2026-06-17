@@ -2746,15 +2746,21 @@
     var ocr = result.ocr || {};
     var facts = result.facts || [];
     var createsTasks = !!result.create_tasks;
+    var slot = result.slot_validation || {};
+    var needsClarification = createsTasks && slot.status && slot.status !== 'ready';
     var factText = facts.length
       ? facts.map(function (fact) {
           return (TASK_KIND_LABEL[fact.kind] || fact.kind || 'fact') + ': ' + (fact.value || '') +
             ' (' + Number(fact.confidence || 0).toFixed(2) + ')';
         }).join(' · ')
+      : needsClarification
+        ? (slot.question || '信息不够完整，无法生成日历候选。')
       : (createsTasks ? '没有抽到 deadline / amount / action。' : '未自动生成任务或日历候选。');
     var warnings = (ocr.warnings || []).length ? ' · warning: ' + (ocr.warnings || []).join(', ') : '';
     return '<div class="dD-body">' +
-      (createsTasks
+      (needsClarification
+        ? '图片已完成本地 OCR，但创建日历候选前还需要补充信息。'
+        : createsTasks
         ? '图片已作为本地视觉证据写入，并按你的请求生成待确认候选。'
         : '图片已完成本地 OCR；默认只作为视觉上下文，不自动生成任务或日历事件。') +
       ' 不访问外网、不写外部日历。</div>' +
@@ -2766,7 +2772,9 @@
       '<div class="enote">' + escapeHtml(factText) + '</div>' +
       (ocr.text_preview ? '<div class="body-preview">' + escapeHtml(clip(ocr.text_preview, 360)) + '</div>' : '') +
       '<div class="dD-tap-hint">' +
-      (createsTasks ? '新候选已进入任务/日历草稿，点击对应任务可查看证据。' : '需要写入日历时，请明确说“加入日历”或“提醒我”。') +
+      (needsClarification
+        ? '请补充缺失信息后再生成日历候选。'
+        : createsTasks ? '新候选已进入任务/日历草稿，点击对应任务可查看证据。' : '需要写入日历时，请明确说“加入日历”或“提醒我”。') +
       '</div>' +
       '</div>';
   }
@@ -2829,6 +2837,9 @@
         state.emailCursor = 0;
         return refresh().then(function () {
           botMessage(visualUploadResultHtml(result));
+          if (result.create_tasks && result.slot_validation && result.slot_validation.status !== 'ready') {
+            return null;
+          }
           if (result.create_tasks && result.ingest &&
               ((result.ingest.facts_extracted || 0) > 0 || (result.ingest.deadline_events_drafted || 0) > 0)) {
             offerNextTaskSuggestion({ scroll: true });

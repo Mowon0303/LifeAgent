@@ -15,9 +15,12 @@ from ..agent.model import load_model_provider
 from ..agent.rag_index import search_index
 from ..agent.tools import default_tool_registry
 from ..agent.workflow import answer_with_workflow
+from ..calendar.validation import validate_visual_calendar_slots
 from ..calendar.view import build_calendar_items
 from ..daily import build_daily_landing_summary
-from ..email.ingest import ingest_messages, stored_email_messages
+from ..email.deadline_gate import deadline_gate_for_paths
+from ..email.extract import extract_email_facts
+from ..email.ingest import stored_email_messages
 from ..email.models import EmailMessage
 from ..extract import utc_now
 from ..retention import plan_purge, purge, result_to_dict
@@ -153,8 +156,55 @@ def handle_email_visual_upload(h: "Handler", parsed: "ParseResult") -> None:
         source_type="email",
         trust_label="email_evidence",
     )
+    slot_validation = None
     if create_tasks:
-        summary = ingest_messages(h.paths, [message], ingested_at=now)
+        db.init_db(h.paths)
+        facts = extract_email_facts(message, deadline_gate=deadline_gate_for_paths(h.paths))
+        slot_validation = validate_visual_calendar_slots(facts, ocr_text=result.text, evidence_uri=message.source_id)
+        persisted_facts = list(slot_validation.facts or tuple(facts))
+        message_row_id = db.upsert_email_message(h.paths, message=message, facts=persisted_facts, ingested_at=now)
+        calendar_row_ids: list[int] = []
+        if slot_validation.status == "ready":
+            for event in slot_validation.draft.events:
+                calendar_row_ids.append(
+                    db.upsert_calendar_draft(
+                        h.paths,
+                        event=event,
+                        created_at=now,
+                        updated_at=now,
+                        sync_state="local_draft",
+                    )
+                )
+        db.insert_audit_event(
+            h.paths,
+            action="email.ingest",
+            actor="system",
+            subject="email_messages",
+            capability="email_read",
+            side_effect="local_db_write",
+            allowed=True,
+            confirmation_id="",
+            metadata={
+                "messages_seen": 1,
+                "messages_persisted": 1,
+                "facts_extracted": len(persisted_facts),
+                "deadline_events_drafted": len(calendar_row_ids),
+                "create_tasks": True,
+                "slot_validation_status": slot_validation.status,
+                "missing_fields": list(slot_validation.missing_fields),
+            },
+            created_at=now,
+        )
+        summary = {
+            "messages_seen": 1,
+            "messages_persisted": 1,
+            "facts_extracted": len(persisted_facts),
+            "deadline_events_drafted": len(calendar_row_ids),
+            "message_row_ids": [message_row_id],
+            "calendar_draft_row_ids": calendar_row_ids,
+            "confirmation_required": bool(calendar_row_ids),
+            "slot_validation": slot_validation.to_dict(),
+        }
     else:
         db.init_db(h.paths)
         message_row_id = db.upsert_email_message(h.paths, message=message, facts=[], ingested_at=now)
@@ -197,6 +247,7 @@ def handle_email_visual_upload(h: "Handler", parsed: "ParseResult") -> None:
             "filename": filename,
             "content_type": content_type,
             "create_tasks": create_tasks,
+            "slot_validation": slot_validation.to_dict() if slot_validation is not None else {"status": "not_requested"},
             "ocr": {
                 "text_preview": result.text[:1000],
                 "text_length": len(result.text),

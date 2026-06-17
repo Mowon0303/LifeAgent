@@ -941,6 +941,7 @@ class VisualUploadContractTests(UiContractBase):
         self.assertTrue(result["ocr"]["needs_verification"])
         self.assertGreaterEqual(result["ingest"]["facts_extracted"], 3)
         self.assertEqual(result["ingest"]["deadline_events_drafted"], 1)
+        self.assertEqual(result["slot_validation"]["status"], "ready")
         amount = next(fact for fact in result["facts"] if fact["kind"] == "amount")
         self.assertEqual(amount["value"], "$142.17")
         self.assertLess(amount["confidence"], 0.75)
@@ -948,6 +949,11 @@ class VisualUploadContractTests(UiContractBase):
         self.assertEqual(amount["metadata"]["needs_verification"], "true")
 
         message_source = f"email:{result['message_id']}"
+        draft = next(
+            item for item in db.list_calendar_drafts(self.paths, limit=100)
+            if message_source in set(item.get("source_ids") or [])
+        )
+        self.assertEqual(draft["title"], "Utility Bill")
         status, tasks = self.json_request("GET", "/api/tasks?view=all&sort=priority&limit=1000")
         self.assertEqual(status, 200)
         upload_task = next(task for task in tasks if task["kind"] == "amount" and task["primary_source"] == message_source)
@@ -959,6 +965,67 @@ class VisualUploadContractTests(UiContractBase):
         fact = source["matched_facts"][0]
         self.assertEqual(fact["modality"], "image_ocr")
         self.assertTrue(fact["needs_verification"])
+
+    def test_visual_upload_create_tasks_requires_date_before_drafting(self) -> None:
+        image_data = base64.b64encode(b"fake image bytes").decode("ascii")
+        with mock.patch(
+            "sentineldesk.server.handlers_misc.ocr_image_bytes",
+            return_value=VisionOcrResult(
+                "Utility Bill\nAmount due: $142.17\nPlease pay soon.",
+                confidence=0.91,
+                page_count=1,
+            ),
+        ):
+            status, result = self.json_request(
+                "POST",
+                "/api/email/visual-upload",
+                body=json.dumps(
+                    {
+                        "filename": "bill.png",
+                        "content_type": "image/png",
+                        "data_url": f"data:image/png;base64,{image_data}",
+                        "note": "把这张图加入日历",
+                        "create_tasks": True,
+                    }
+                ),
+            )
+        self.assertEqual(status, 200)
+        self.assertTrue(result["create_tasks"])
+        self.assertEqual(result["slot_validation"]["status"], "needs_clarification")
+        self.assertIn("date", result["slot_validation"]["missing_fields"])
+        self.assertIn("哪一天", result["slot_validation"]["question"])
+        self.assertEqual(result["ingest"]["deadline_events_drafted"], 0)
+        self.assertFalse(result["ingest"]["confirmation_required"])
+        message_source = f"email:{result['message_id']}"
+        self.assertFalse(
+            any(message_source in set(item.get("source_ids") or []) for item in db.list_calendar_drafts(self.paths, limit=100))
+        )
+
+    def test_visual_upload_create_tasks_requires_title_before_drafting(self) -> None:
+        image_data = base64.b64encode(b"fake image bytes").decode("ascii")
+        with mock.patch(
+            "sentineldesk.server.handlers_misc.ocr_image_bytes",
+            return_value=VisionOcrResult("July 8, 2026", confidence=0.91, page_count=1),
+        ):
+            status, result = self.json_request(
+                "POST",
+                "/api/email/visual-upload",
+                body=json.dumps(
+                    {
+                        "filename": "date-only.png",
+                        "content_type": "image/png",
+                        "data_url": f"data:image/png;base64,{image_data}",
+                        "note": "把这张图加入日历",
+                        "create_tasks": True,
+                    }
+                ),
+            )
+        self.assertEqual(status, 200)
+        self.assertTrue(result["create_tasks"])
+        self.assertEqual(result["slot_validation"]["status"], "needs_clarification")
+        self.assertIn("title", result["slot_validation"]["missing_fields"])
+        self.assertEqual(result["ingest"]["deadline_events_drafted"], 0)
+        self.assertFalse(result["ingest"]["confirmation_required"])
 
 
 class CalendarPageTests(UiContractBase):
