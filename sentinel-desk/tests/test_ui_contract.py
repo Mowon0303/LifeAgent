@@ -1241,6 +1241,84 @@ class VisualUploadContractTests(UiContractBase):
         self.assertEqual(status, 404)
         self.assertIn("not found", result["error"])
 
+    def test_visual_batch_draft_uses_stored_ocr_for_multiple_images(self) -> None:
+        first_image = base64.b64encode(b"fake image bytes 1").decode("ascii")
+        second_image = base64.b64encode(b"fake image bytes 2").decode("ascii")
+        with mock.patch(
+            "sentineldesk.server.handlers_misc.ocr_image_bytes",
+            side_effect=[
+                VisionOcrResult(
+                    "Utility Bill\nAmount due: $142.17\nPlease pay by July 8, 2026.",
+                    confidence=0.91,
+                    page_count=1,
+                ),
+                VisionOcrResult(
+                    "School Form\nSubmit by July 10, 2026.",
+                    confidence=0.87,
+                    page_count=1,
+                ),
+            ],
+        ):
+            status, first = self.json_request(
+                "POST",
+                "/api/email/visual-upload",
+                body=json.dumps(
+                    {
+                        "filename": "bill.png",
+                        "content_type": "image/png",
+                        "data_url": f"data:image/png;base64,{first_image}",
+                        "note": "先只看看这张",
+                    }
+                ),
+            )
+            self.assertEqual(status, 200)
+            status, second = self.json_request(
+                "POST",
+                "/api/email/visual-upload",
+                body=json.dumps(
+                    {
+                        "filename": "school.png",
+                        "content_type": "image/png",
+                        "data_url": f"data:image/png;base64,{second_image}",
+                        "note": "先只看看这张",
+                    }
+                ),
+            )
+            self.assertEqual(status, 200)
+        self.assertFalse(first["create_tasks"])
+        self.assertFalse(second["create_tasks"])
+        status, result = self.json_request(
+            "POST",
+            "/api/email/visual-batch-draft",
+            body=json.dumps({"message_ids": [first["message_id"], second["message_id"]]}),
+        )
+        self.assertEqual(status, 200)
+        self.assertEqual(result["mode"], "visual_batch_draft")
+        self.assertEqual(result["processed_count"], 2)
+        self.assertEqual(result["ready_count"], 2)
+        self.assertEqual(result["needs_clarification_count"], 0)
+        self.assertEqual(result["ingest"]["deadline_events_drafted"], 2)
+        self.assertTrue(result["ingest"]["confirmation_required"])
+        self.assertFalse(result["external_network"])
+        self.assertFalse(result["external_writes_performed"])
+        statuses = {item["message_id"]: item["slot_validation"]["status"] for item in result["results"]}
+        self.assertEqual(statuses[first["message_id"]], "ready")
+        self.assertEqual(statuses[second["message_id"]], "ready")
+        drafts = db.list_calendar_drafts(self.paths, limit=100)
+        self.assertTrue(any(f"email:{first['message_id']}" in set(item.get("source_ids") or []) for item in drafts))
+        self.assertTrue(any(f"email:{second['message_id']}" in set(item.get("source_ids") or []) for item in drafts))
+
+    def test_visual_batch_draft_reports_missing_images_without_crashing(self) -> None:
+        status, result = self.json_request(
+            "POST",
+            "/api/email/visual-batch-draft",
+            body=json.dumps({"message_ids": ["missing-visual"]}),
+        )
+        self.assertEqual(status, 200)
+        self.assertEqual(result["processed_count"], 0)
+        self.assertEqual(result["missing_ids"], ["missing-visual"])
+        self.assertEqual(result["ingest"]["deadline_events_drafted"], 0)
+
     def test_visual_upload_preserves_session_instruction_source(self) -> None:
         image_data = base64.b64encode(b"fake image bytes").decode("ascii")
         with mock.patch(
@@ -1397,6 +1475,10 @@ class CalendarPageTests(UiContractBase):
             "function rememberVisualContext",
             "function visualContextForQuestion",
             "function visualContextsForQuestion",
+            "function visualBatchContextsForQuestion",
+            "function shouldBatchDraftVisuals",
+            "function sendVisualBatchDraft",
+            "function visualBatchResultHtml",
             "function sendComposer",
             "pendingVisual",
             "currentVisualContext",
@@ -1409,6 +1491,7 @@ class CalendarPageTests(UiContractBase):
             "visual_label",
             "create_tasks_source",
             "/api/email/visual-clarify",
+            "/api/email/visual-batch-draft",
             "请输入你要我基于图片做什么",
             "addEventListener('paste'",
             "attachVisualEvidenceFile(file, 'paste')",

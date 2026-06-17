@@ -382,6 +382,129 @@ def handle_email_visual_clarify(h: "Handler", parsed: "ParseResult") -> None:
     )
 
 
+def handle_email_visual_batch_draft(h: "Handler", parsed: "ParseResult") -> None:
+    body = h.read_json_body()
+    raw_ids = body.get("message_ids") if isinstance(body, dict) else None
+    if not isinstance(raw_ids, list):
+        h.send_json({"error": "message_ids field required"}, status=400)
+        return
+    message_ids = [str(item).strip() for item in raw_ids if str(item or "").strip()]
+    message_ids = list(dict.fromkeys(message_ids))[:10]
+    if not message_ids:
+        h.send_json({"error": "message_ids field required"}, status=400)
+        return
+
+    db.init_db(h.paths)
+    now = utc_now()
+    results: list[dict[str, object]] = []
+    message_row_ids: list[int] = []
+    all_calendar_row_ids: list[int] = []
+    total_facts = 0
+    missing_ids: list[str] = []
+    invalid_ids: list[str] = []
+
+    for message_id in message_ids:
+        row = _stored_visual_message_row(h.paths, message_id)
+        if not row:
+            missing_ids.append(message_id)
+            continue
+        if not _row_has_visual_ocr(row):
+            invalid_ids.append(message_id)
+            continue
+        message = _visual_message_from_row(row)
+        ocr_text = _row_ocr_text(row)
+        facts = extract_email_facts(message, deadline_gate=deadline_gate_for_paths(h.paths))
+        slot_validation = validate_visual_calendar_slots(facts, ocr_text=ocr_text, evidence_uri=message.source_id)
+        persisted_facts = list(slot_validation.facts or tuple(facts))
+        message_row_ids.append(db.upsert_email_message(h.paths, message=message, facts=persisted_facts, ingested_at=now))
+        total_facts += len(persisted_facts)
+        calendar_row_ids: list[int] = []
+        if slot_validation.status == "ready":
+            for event in slot_validation.draft.events:
+                calendar_row_ids.append(
+                    db.upsert_calendar_draft(
+                        h.paths,
+                        event=event,
+                        created_at=now,
+                        updated_at=now,
+                        sync_state="local_draft",
+                    )
+                )
+        all_calendar_row_ids.extend(calendar_row_ids)
+        refreshed = _stored_message_row(h.paths, message_id) or {}
+        results.append(
+            {
+                "message_id": message_id,
+                "filename": _row_filename(row),
+                "content_type": _row_content_type(row),
+                "create_tasks": True,
+                "create_tasks_source": "batch",
+                "slot_validation": slot_validation.to_dict(),
+                "calendar_draft_row_ids": calendar_row_ids,
+                "facts": list(refreshed.get("facts") or []),
+                "fact_count": len(refreshed.get("facts") or []),
+                "ocr": _row_ocr_payload(row),
+            }
+        )
+
+    ready_count = sum(1 for item in results if (item.get("slot_validation") or {}).get("status") == "ready")
+    needs_clarification_count = sum(
+        1 for item in results if (item.get("slot_validation") or {}).get("status") == "needs_clarification"
+    )
+    db.insert_audit_event(
+        h.paths,
+        action="email.visual_batch_draft",
+        actor="system",
+        subject="email_messages",
+        capability="email_read",
+        side_effect="local_db_write",
+        allowed=True,
+        confirmation_id="",
+        metadata={
+            "messages_seen": len(message_ids),
+            "messages_persisted": len(message_row_ids),
+            "facts_extracted": total_facts,
+            "deadline_events_drafted": len(all_calendar_row_ids),
+            "create_tasks": True,
+            "create_tasks_source": "batch",
+            "ready_count": ready_count,
+            "needs_clarification_count": needs_clarification_count,
+            "missing_ids": missing_ids,
+            "invalid_ids": invalid_ids,
+        },
+        created_at=now,
+    )
+    daily_summary = build_daily_landing_summary(h.paths, task_limit=20, calendar_limit=20, actor="dashboard", record_audit=False)
+    h.send_json(
+        {
+            "status": "ready",
+            "mode": "visual_batch_draft",
+            "create_tasks": True,
+            "create_tasks_source": "batch",
+            "requested_count": len(message_ids),
+            "processed_count": len(results),
+            "ready_count": ready_count,
+            "needs_clarification_count": needs_clarification_count,
+            "missing_ids": missing_ids,
+            "invalid_ids": invalid_ids,
+            "results": results,
+            "ingest": {
+                "messages_seen": len(message_ids),
+                "messages_persisted": len(message_row_ids),
+                "facts_extracted": total_facts,
+                "deadline_events_drafted": len(all_calendar_row_ids),
+                "message_row_ids": message_row_ids,
+                "calendar_draft_row_ids": all_calendar_row_ids,
+                "confirmation_required": bool(all_calendar_row_ids),
+                "visual_batch": True,
+            },
+            "daily_summary": daily_summary,
+            "external_network": False,
+            "external_writes_performed": False,
+        }
+    )
+
+
 def handle_retention_purge(h: "Handler", parsed: "ParseResult") -> None:
     query = parse_qs(parsed.query)
     before = query.get("before", [""])[0]
@@ -450,6 +573,28 @@ def _row_has_visual_ocr(row: dict) -> bool:
 
 def _row_ocr_text(row: dict) -> str:
     return "\n".join(str(item) for item in row.get("attachment_texts") or () if str(item or "").strip()).strip()
+
+
+def _visual_message_from_row(row: dict) -> EmailMessage:
+    return EmailMessage(
+        message_id=str(row.get("message_id") or ""),
+        thread_id=str(row.get("thread_id") or "visual-upload"),
+        sender=str(row.get("sender") or "local-evidence@lifeagent.local"),
+        subject=str(row.get("subject") or "Image evidence"),
+        received_at=str(row.get("received_at") or utc_now()),
+        body_text=str(row.get("body_text") or "Local visual evidence provided by user."),
+        attachment_texts=tuple(str(item) for item in row.get("attachment_texts") or ()),
+        attachment_names=tuple(str(item) for item in row.get("attachment_names") or ()),
+        attachment_metadata=tuple(
+            {str(key): str(value) for key, value in item.items()}
+            for item in row.get("attachment_metadata") or ()
+            if isinstance(item, dict)
+        ),
+        source_type=str(row.get("source_type") or "email"),
+        trust_label=str(row.get("trust_label") or "email_evidence"),
+        labels=tuple(str(item) for item in row.get("labels") or ()),
+        list_unsubscribe=str(row.get("list_unsubscribe") or ""),
+    )
 
 
 def _clarified_visual_message(row: dict, *, clarification: str, normalized: str) -> EmailMessage:
@@ -542,3 +687,16 @@ def _row_parser(row: dict) -> str:
 
 def _row_modality(row: dict) -> str:
     return str(_first_attachment_metadata(row).get("modality") or "image_ocr")
+
+
+def _row_ocr_payload(row: dict) -> dict[str, object]:
+    text = _row_ocr_text(row)
+    return {
+        "text_preview": text[:1000],
+        "text_length": len(text),
+        "confidence": _row_ocr_confidence(row),
+        "warnings": _row_parser_warnings(row),
+        "parser": _row_parser(row),
+        "modality": _row_modality(row),
+        "needs_verification": True,
+    }

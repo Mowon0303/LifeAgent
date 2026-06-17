@@ -2831,6 +2831,32 @@
     return null;
   }
 
+  function visualBatchContextsForQuestion(question) {
+    var text = String(question || '').toLowerCase();
+    if (!state.visualContexts.length) return [];
+    if (/(这些|这几张|几张|全部图|所有图|all images|all pictures|these images)/.test(text)) {
+      return state.visualContexts.slice(-10);
+    }
+    var selected = [];
+    var seen = {};
+    function addByIndex(index) {
+      var context = state.visualContexts.find(function (item) { return Number(item.visual_index || 0) === index; });
+      if (context && !seen[context.message_id]) {
+        seen[context.message_id] = true;
+        selected.push(context);
+      }
+    }
+    var numericRe = /第\s*(\d+)\s*张|图\s*(\d+)/g;
+    var match;
+    while ((match = numericRe.exec(text))) addByIndex(Number(match[1] || match[2]));
+    var cnMap = { '一': 1, '二': 2, '两': 2, '三': 3, '四': 4, '五': 5, '六': 6, '七': 7, '八': 8, '九': 9, '十': 10 };
+    var cnRe = /第\s*([一二两三四五六七八九十])\s*张/g;
+    while ((match = cnRe.exec(text))) addByIndex(cnMap[match[1]]);
+    if (selected.length) return selected;
+    var single = visualContextForQuestion(question);
+    return single ? [single] : [];
+  }
+
   function updatePendingVisualClarification(result, visualContext) {
     result = result || {};
     var slot = result.slot_validation || {};
@@ -2921,6 +2947,11 @@
     return visualCreateTaskDecision(question).createTasks;
   }
 
+  function shouldBatchDraftVisuals(question) {
+    if (!hasExplicitVisualCreateIntent(question)) return false;
+    return visualBatchContextsForQuestion(question).length > 0;
+  }
+
   function isCancelVisualClarification(question) {
     var text = String(question || '').toLowerCase();
     return /(取消|算了|先不用|先别|不用了|不要了|不加了|cancel|stop|never mind)/.test(text);
@@ -2978,6 +3009,78 @@
       })
       .catch(function (err) {
         botMessage('<div class="dD-body uncertain">补充信息处理失败：' + escapeHtml(err.message || err) + '</div>');
+      })
+      .finally(function () {
+        state.busy = false;
+      });
+  }
+
+  function visualBatchResultHtml(result) {
+    result = result || {};
+    var results = result.results || [];
+    var ready = Number(result.ready_count || 0);
+    var needs = Number(result.needs_clarification_count || 0);
+    var lines = results.map(function (item) {
+      var context = state.visualContexts.find(function (ctx) { return ctx.message_id === item.message_id; }) || {};
+      var label = context.visual_label || item.visual_label || item.filename || '图片';
+      var slot = item.slot_validation || {};
+      var status = slot.status === 'ready'
+        ? '已生成待确认候选'
+        : (slot.question || '还需要补充信息');
+      return label + ': ' + status;
+    });
+    return '<div class="dD-body">已处理 ' + results.length + ' 张图片：' +
+      ready + ' 张生成本地日历候选，' + needs + ' 张仍需补充。确认前不会写入外部日历。</div>' +
+      '<div class="dD-embed task">' +
+      '<div class="dD-task-kind">Batch visual draft · Needs verification</div>' +
+      '<div class="etitle">多图日历候选</div>' +
+      '<div class="enote">' + escapeHtml(lines.join(' · ') || '没有可处理的图片。') + '</div>' +
+      '<div class="dD-tap-hint">需要补充的图片请直接说明图号和缺失信息。</div>' +
+      '</div>';
+  }
+
+  function sendVisualBatchDraft(question) {
+    var contexts = visualBatchContextsForQuestion(question);
+    var messageIds = contexts.map(function (context) { return context.message_id; }).filter(Boolean);
+    if (!messageIds.length) return askAssistant(question);
+    if (state.busy) {
+      showToast('助手正在处理上一条请求。');
+      return;
+    }
+    state.busy = true;
+    userMessage(question);
+    botMessage('<div class="dD-body">正在从已保存的图片 OCR 里批量生成本地日历候选。</div>', { ghost: true });
+    return fetch('/api/email/visual-batch-draft', {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ message_ids: messageIds, create_tasks_source: 'batch' })
+    })
+      .then(function (r) { return r.json(); })
+      .then(function (result) {
+        if (result.error) throw new Error(result.error);
+        (result.results || []).forEach(function (item) {
+          var context = state.visualContexts.find(function (ctx) { return ctx.message_id === item.message_id; });
+          if (!context) return;
+          context.create_tasks = true;
+          context.slot_validation = item.slot_validation || {};
+          var refreshed = visualContextFromUploadResult(item);
+          context.text_preview = refreshed.text_preview || context.text_preview || '';
+          context.confidence = refreshed.confidence || context.confidence || 0;
+        });
+        if (result.daily_summary) state.daily = result.daily_summary;
+        state.taskView = 'all';
+        state.taskGroup = 'unread';
+        state.taskCursor = 0;
+        state.emailCursor = 0;
+        return refresh().then(function () {
+          botMessage(visualBatchResultHtml(result));
+          if ((result.ingest || {}).deadline_events_drafted > 0) {
+            offerNextTaskSuggestion({ scroll: true });
+          }
+        });
+      })
+      .catch(function (err) {
+        botMessage('<div class="dD-body uncertain">批量生成候选失败：' + escapeHtml(err.message || err) + '</div>');
       })
       .finally(function () {
         state.busy = false;
@@ -3077,6 +3180,10 @@
     }
     if (!text) return;
     input.value = '';
+    if (shouldBatchDraftVisuals(text)) {
+      sendVisualBatchDraft(text);
+      return;
+    }
     if (state.pendingVisualClarification) {
       if (isCancelVisualClarification(text)) {
         state.pendingVisualClarification = null;
