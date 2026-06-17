@@ -607,6 +607,7 @@
     categories: {},           // key -> {key,label,color}, customizable, localStorage-backed
     eventCategory: {},        // eventId -> category key, localStorage-backed
     pendingVisual: null,      // composer-attached image; uploaded only when user sends text
+    currentVisualContext: null, // last sent image OCR summary for visual follow-up turns
     busy: false
   };
   state.categories = loadCategories();
@@ -2634,10 +2635,11 @@
   function askAssistant(question, opts) {
     opts = opts || {};
     if (opts.showUser !== false) userMessage(question);
+    var visualContext = opts.visualContext || state.currentVisualContext || null;
     return fetch('/api/ask', {
       method: 'POST',
       headers: { 'Content-Type': 'application/json' },
-      body: JSON.stringify({ question: question, history: askHistory.slice(-12) })
+      body: JSON.stringify({ question: question, history: askHistory.slice(-12), visual_context: visualContext })
     })
       .then(function (r) { return r.json(); })
       .then(function (answer) {
@@ -2742,6 +2744,25 @@
     });
   }
 
+  function visualContextFromUploadResult(result) {
+    result = result || {};
+    var ocr = result.ocr || {};
+    var messageId = result.message_id || '';
+    return {
+      message_id: messageId,
+      source_id: messageId ? 'email:' + messageId : '',
+      filename: result.filename || '',
+      content_type: result.content_type || '',
+      modality: ocr.modality || 'image_ocr',
+      parser: ocr.parser || '',
+      confidence: Number(ocr.confidence || 0),
+      needs_verification: ocr.needs_verification !== false,
+      create_tasks: !!result.create_tasks,
+      text_preview: ocr.text_preview || '',
+      slot_validation: result.slot_validation || {}
+    };
+  }
+
   function visualUploadResultHtml(result) {
     var ocr = result.ocr || {};
     var facts = result.facts || [];
@@ -2830,6 +2851,8 @@
       .then(function (r) { return r.json(); })
       .then(function (result) {
         if (result.error) throw new Error(result.error);
+        var visualContext = visualContextFromUploadResult(result);
+        state.currentVisualContext = visualContext;
         if (result.daily_summary) state.daily = result.daily_summary;
         state.taskView = 'all';
         state.taskGroup = 'unread';
@@ -2845,7 +2868,7 @@
             offerNextTaskSuggestion({ scroll: true });
             return null;
           }
-          return askAssistant(note, { showUser: false });
+          return askAssistant(note, { showUser: false, visualContext: visualContext });
         });
       })
       .catch(function (err) {

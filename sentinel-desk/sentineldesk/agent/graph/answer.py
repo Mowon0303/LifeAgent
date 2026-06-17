@@ -6,6 +6,8 @@ runs, policy); this file only classifies intent and delegates.
 
 from __future__ import annotations
 
+from typing import Any
+
 from sentineldesk.email.extract import extract_email_facts, find_messages
 from sentineldesk.email.models import EmailMessage
 
@@ -31,11 +33,15 @@ def answer_question(
     general_mode: str | None = None,
     calendar: list[dict] | None = None,
     chat_client: object | None = None,
+    visual_context: dict[str, Any] | None = None,
 ) -> AgentAnswer:
     active_registry = registry or default_tool_registry()
     # intent_override carries the workflow's LLM-resolved intent; without it we
     # use the deterministic keyword router (the path direct/test callers take).
     intent = intent_override or classify_intent(question, previous_intent=previous_intent)
+    visual_answer = _current_visual_answer(question, visual_context, intent=intent)
+    if visual_answer is not None:
+        return visual_answer
 
     if intent in {Intent.LATEST_DEADLINE, Intent.LATEST_AMOUNT}:
         active_registry.assert_can_call("search_latest_email")
@@ -194,3 +200,183 @@ def answer_question(
         return _answer_policy_question(active_registry, question)
 
     return _general_answer(question, active_registry, general_mode=general_mode)
+
+
+_VISUAL_EXPLICIT_TERMS = (
+    "图",
+    "图片",
+    "截图",
+    "照片",
+    "上面",
+    "里面",
+    "粘贴",
+    "上传",
+    "image",
+    "screenshot",
+    "picture",
+    "photo",
+)
+_VISUAL_DEICTIC_TERMS = ("这张", "这个", "刚才", "刚刚", "this", "it")
+_VISUAL_ASK_TERMS = (
+    "说",
+    "内容",
+    "是什么",
+    "什么意思",
+    "有没有",
+    "有吗",
+    "读",
+    "识别",
+    "总结",
+    "看",
+    "extract",
+    "read",
+    "mean",
+    "say",
+    "contain",
+    "show",
+)
+_CALENDAR_WRITE_TERMS = (
+    "加入",
+    "加到",
+    "写入",
+    "写到",
+    "创建",
+    "生成",
+    "安排",
+    "提醒我",
+    "记一下",
+    "记录一下",
+    "schedule",
+    "add",
+    "create",
+    "remind",
+)
+_CALENDAR_OBJECT_TERMS = ("日历", "日程", "事件", "提醒", "任务", "待办", "calendar", "event", "reminder", "todo")
+
+
+def _current_visual_answer(
+    question: str,
+    visual_context: dict[str, Any] | None,
+    *,
+    intent: Intent,
+) -> AgentAnswer | None:
+    if not visual_context or not _question_refers_to_current_visual(question):
+        return None
+
+    text = str(visual_context.get("text_preview") or "").strip()
+    confidence = _visual_confidence(visual_context)
+    source_id = _visual_source_id(visual_context)
+    filename = str(visual_context.get("filename") or "uploaded image")
+    metadata = {
+        "current_visual_context": True,
+        "visual_context_message_id": str(visual_context.get("message_id") or ""),
+        "filename": filename,
+        "ocr_confidence": confidence,
+        "needs_verification": bool(visual_context.get("needs_verification")),
+    }
+    if _asks_visual_write_status(question):
+        status_answer = _visual_write_status_answer(visual_context)
+        return AgentAnswer(
+            intent=Intent.GENERAL,
+            answer=status_answer,
+            confidence="medium",
+            citations=_visual_citations(source_id, text),
+            tool_calls=("read_current_visual_context",),
+            uncertain=True,
+            metadata=metadata,
+        )
+    if intent == Intent.CALENDAR_ACTION and _looks_like_calendar_write_request(question):
+        return None
+
+    if not text:
+        return AgentAnswer(
+            intent=Intent.GENERAL,
+            answer="我没有从当前图片里识别出可读文字；这类视觉证据需要你重新上传更清晰的图片，或手动补充关键信息。",
+            confidence="uncertain",
+            tool_calls=("read_current_visual_context",),
+            uncertain=True,
+            metadata=metadata,
+        )
+
+    confidence_note = "需要人工核对"
+    if confidence:
+        confidence_note += f"，OCR 置信度 {confidence:.2f}"
+    answer = (
+        f"基于当前图片的本地 OCR（{confidence_note}），我读到：\n"
+        f"{text[:900]}"
+    )
+    return AgentAnswer(
+        intent=Intent.GENERAL,
+        answer=answer,
+        confidence="medium" if confidence >= 0.75 else "uncertain",
+        citations=_visual_citations(source_id, text),
+        tool_calls=("read_current_visual_context",),
+        uncertain=confidence < 0.75,
+        metadata=metadata,
+    )
+
+
+def _question_refers_to_current_visual(question: str) -> bool:
+    lowered = question.casefold()
+    if any(term.casefold() in lowered for term in _VISUAL_EXPLICIT_TERMS):
+        return True
+    has_deictic = any(term.casefold() in lowered for term in _VISUAL_DEICTIC_TERMS)
+    asks_about_content = any(term.casefold() in lowered for term in _VISUAL_ASK_TERMS)
+    return has_deictic and asks_about_content
+
+
+def _looks_like_calendar_write_request(question: str) -> bool:
+    lowered = question.casefold()
+    return (
+        any(term.casefold() in lowered for term in _CALENDAR_WRITE_TERMS)
+        and any(term.casefold() in lowered for term in _CALENDAR_OBJECT_TERMS)
+    )
+
+
+def _asks_visual_write_status(question: str) -> bool:
+    lowered = question.casefold()
+    status_terms = ("有没有", "是否", "已经", "成功", "写入了吗", "创建了吗", "added", "created", "did it")
+    write_terms = _CALENDAR_WRITE_TERMS + _CALENDAR_OBJECT_TERMS + ("写入", "创建")
+    return any(term.casefold() in lowered for term in status_terms) and any(
+        term.casefold() in lowered for term in write_terms
+    )
+
+
+def _visual_write_status_answer(visual_context: dict[str, Any]) -> str:
+    slot = visual_context.get("slot_validation") if isinstance(visual_context.get("slot_validation"), dict) else {}
+    create_tasks = visual_context.get("create_tasks") is True
+    status = str(slot.get("status") or "")
+    if create_tasks and status == "ready":
+        return "这张图已经生成本地日历候选，仍需要你确认；我没有写入外部日历。"
+    if create_tasks and status == "needs_clarification":
+        question = str(slot.get("question") or "还缺少日期、标题或动作信息。")
+        return f"还没有生成日历候选，也没有写入外部日历；原因是信息不够完整：{question}"
+    return "还没有写入日历，也没有创建事件；这张图当前只作为本轮聊天的 OCR 视觉上下文和本地证据。"
+
+
+def _visual_source_id(visual_context: dict[str, Any]) -> str:
+    source_id = str(visual_context.get("source_id") or "").strip()
+    if source_id:
+        return source_id
+    message_id = str(visual_context.get("message_id") or "").strip()
+    return f"email:{message_id}" if message_id else "current_visual_context"
+
+
+def _visual_confidence(visual_context: dict[str, Any]) -> float:
+    try:
+        return max(0.0, min(1.0, float(visual_context.get("confidence") or 0)))
+    except (TypeError, ValueError):
+        return 0.0
+
+
+def _visual_citations(source_id: str, text: str) -> tuple[Citation, ...]:
+    if not text:
+        return ()
+    return (
+        Citation(
+            source_id=source_id,
+            source_type="visual_ocr",
+            evidence=text[:360],
+            captured_at="",
+        ),
+    )

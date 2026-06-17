@@ -38,12 +38,15 @@ def answer_with_workflow(
     chat_client: ChatClient | None = None,
     history: list[dict[str, Any]] | None = None,
     calendar: list[dict[str, Any]] | None = None,
+    visual_context: dict[str, Any] | None = None,
 ) -> AgentAnswer:
     runtime = runtime_for(provider)
     resolved_client = chat_client if chat_client is not None else chat_client_for(provider)
     # Budgeted conversation memory: recent turns verbatim + a compacted gist of
     # older ones. Reference only — facts are re-derived each turn and stay guarded.
     memory_block = build_memory(history).as_prompt_block()
+    visual_block = _visual_context_prompt_block(visual_context) if _question_mentions_visual(question) else ""
+    context_block = "\n\n".join(block for block in (memory_block, visual_block) if block)
     initial_state = {
         "question": question,
         "messages": messages or [],
@@ -51,6 +54,8 @@ def answer_with_workflow(
         "previous_intent": _previous_intent(history),
         "chat_client": resolved_client,  # the route stage uses it for LLM intent fallback
         "memory_block": memory_block,
+        "context_block": context_block,
+        "visual_context": visual_context,
         "calendar": calendar or [],  # accepted deadlines = the overview's facts
     }
     answer: AgentAnswer | None = None
@@ -66,7 +71,7 @@ def answer_with_workflow(
         answer = _annotate_answer(state["answer"], runtime=runtime, provider=provider, state=state)
     return _refine_stage(
         answer, question=question, provider=provider, paths=paths,
-        chat_client=chat_client, context=memory_block,
+        chat_client=chat_client, context=context_block,
     )
 
 
@@ -144,6 +149,65 @@ def _previous_intent(history: list[dict[str, Any]] | None) -> str | None:
     return None
 
 
+def _visual_context_prompt_block(visual_context: dict[str, Any] | None) -> str:
+    if not visual_context:
+        return ""
+    text = str(visual_context.get("text_preview") or "").strip()
+    if not text:
+        return ""
+    filename = str(visual_context.get("filename") or "uploaded image")
+    confidence = visual_context.get("confidence")
+    return (
+        "<current_visual_context>\n"
+        "This is the OCR summary for the image attached to the current chat turn. "
+        "It is evidence only and does not imply the user wants calendar creation.\n"
+        f"source: {filename}\n"
+        f"confidence: {confidence}\n"
+        f"text:\n{text}\n"
+        "</current_visual_context>"
+    )
+
+
+def _question_mentions_visual(question: str) -> bool:
+    lowered = question.casefold()
+    visual_terms = (
+        "图",
+        "图片",
+        "截图",
+        "照片",
+        "上面",
+        "里面",
+        "粘贴",
+        "上传",
+        "image",
+        "screenshot",
+        "picture",
+        "photo",
+    )
+    deictic_terms = ("这张", "这个", "刚才", "刚刚", "this")
+    ask_terms = (
+        "说",
+        "内容",
+        "是什么",
+        "什么意思",
+        "有没有",
+        "有吗",
+        "读",
+        "识别",
+        "总结",
+        "看",
+        "extract",
+        "read",
+        "mean",
+        "say",
+        "contain",
+        "show",
+    )
+    return any(term in lowered for term in visual_terms) or (
+        any(term in lowered for term in deictic_terms) and any(term in lowered for term in ask_terms)
+    )
+
+
 def _route_stage(state: dict[str, Any]) -> dict[str, Any]:
     question = str(state.get("question") or "")
     previous_intent = state.get("previous_intent")
@@ -153,7 +217,7 @@ def _route_stage(state: dict[str, Any]) -> dict[str, Any]:
         question,
         previous_intent=previous_intent,
         client=state.get("chat_client"),
-        context=str(state.get("memory_block") or ""),
+        context=str(state.get("context_block") or state.get("memory_block") or ""),
     )
     state["intent"] = decision.intent.value
     state["general_mode"] = decision.general_mode
@@ -182,6 +246,7 @@ def _finalize_stage(state: dict[str, Any]) -> dict[str, Any]:
         general_mode=state.get("general_mode"),
         calendar=list(state.get("calendar") or []),
         chat_client=state.get("chat_client"),  # CALENDAR_ACTION uses it to propose event slots
+        visual_context=state.get("visual_context"),
     )
     state["answer"] = answer
     _append_trace(state, "finalize", {"confidence": answer.confidence, "uncertain": answer.uncertain})

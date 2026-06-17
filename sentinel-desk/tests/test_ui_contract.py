@@ -827,6 +827,59 @@ class AskContractTests(UiContractBase):
         cited = {citation["source_id"] for citation in answer["citations"]}
         self.assertTrue(any(source.startswith("stored_email:") for source in cited))
 
+    def test_ask_uses_current_visual_context_for_this_image(self) -> None:
+        status, answer = self.json_request(
+            "POST",
+            "/api/ask",
+            body=json.dumps(
+                {
+                    "question": "这张图说了什么？",
+                    "visual_context": {
+                        "message_id": "visual-upload-test",
+                        "source_id": "email:visual-upload-test",
+                        "filename": "bill.png",
+                        "content_type": "image/png",
+                        "modality": "image_ocr",
+                        "parser": "local_ocr",
+                        "confidence": 0.91,
+                        "needs_verification": True,
+                        "text_preview": "Utility Bill\nAmount due: $142.17\nPlease pay by July 8, 2026.",
+                    },
+                }
+            ),
+        )
+        self.assertEqual(status, 200)
+        self.assertEqual(answer["intent"], "general")
+        self.assertIn("$142.17", answer["answer"])
+        self.assertIn("July 8, 2026", answer["answer"])
+        self.assertIn("read_current_visual_context", answer["tool_calls"])
+        self.assertTrue(answer["metadata"]["current_visual_context"])
+        self.assertEqual(answer["metadata"]["filename"], "bill.png")
+        self.assertEqual(answer["citations"][0]["source_id"], "email:visual-upload-test")
+        self.assertEqual(answer["citations"][0]["source_type"], "visual_ocr")
+
+    def test_ask_visual_context_strips_raw_data_urls(self) -> None:
+        status, answer = self.json_request(
+            "POST",
+            "/api/ask",
+            body=json.dumps(
+                {
+                    "question": "这张图说了什么？",
+                    "visual_context": {
+                        "message_id": "visual-upload-test",
+                        "filename": "bill.png",
+                        "confidence": 0.91,
+                        "text_preview": "data:image/png;base64,base64secret123",
+                    },
+                }
+            ),
+        )
+        self.assertEqual(status, 200)
+        raw = json.dumps(answer, ensure_ascii=False)
+        self.assertNotIn("base64secret123", raw)
+        self.assertEqual(answer["confidence"], "uncertain")
+        self.assertFalse(answer["citations"])
+
     def test_ask_reaches_verified_answer_with_single_stored_deadline(self) -> None:
         with tempfile.TemporaryDirectory() as single_home:
             paths = get_paths(single_home)
@@ -1120,8 +1173,11 @@ class CalendarPageTests(UiContractBase):
             "function gmailSyncDiagnosticsPanel",
             "function uploadVisualEvidenceFile",
             "function attachVisualEvidenceFile",
+            "function visualContextFromUploadResult",
             "function sendComposer",
             "pendingVisual",
+            "currentVisualContext",
+            "visual_context",
             "请输入你要我基于图片做什么",
             "addEventListener('paste'",
             "attachVisualEvidenceFile(file, 'paste')",

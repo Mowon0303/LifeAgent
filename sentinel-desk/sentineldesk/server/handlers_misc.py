@@ -25,7 +25,7 @@ from ..email.models import EmailMessage
 from ..extract import utc_now
 from ..retention import plan_purge, purge, result_to_dict
 from ..vision.ocr import ocr_image_bytes
-from .helpers import sanitize_ask_history
+from .helpers import sanitize_ask_history, sanitize_visual_context
 
 if TYPE_CHECKING:  # pragma: no cover - typing only
     from urllib.parse import ParseResult
@@ -81,6 +81,7 @@ def handle_ask(h: "Handler", parsed: "ParseResult") -> None:
         return
     raw_history = body.get("history") if isinstance(body, dict) else None
     history = sanitize_ask_history(raw_history)
+    visual_context = sanitize_visual_context(body.get("visual_context") if isinstance(body, dict) else None)
     # The task overview answers from accepted calendar deadlines (facts), not raw
     # extraction — so build the same calendar view the board uses and pass it in.
     calendar_items = build_calendar_items(
@@ -96,6 +97,7 @@ def handle_ask(h: "Handler", parsed: "ParseResult") -> None:
             paths=h.paths,
             history=history,
             calendar=calendar_items,
+            visual_context=visual_context,
         )
         h.send_json(
             {
