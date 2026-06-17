@@ -608,6 +608,8 @@
     eventCategory: {},        // eventId -> category key, localStorage-backed
     pendingVisual: null,      // composer-attached image; uploaded only when user sends text
     currentVisualContext: null, // last sent image OCR summary for visual follow-up turns
+    visualContexts: [],       // recent sent-image OCR summaries with session labels
+    visualCounter: 0,
     pendingVisualInstruction: null, // session-only directive for future pasted images
     pendingVisualClarification: null, // existing visual evidence waiting for missing slots
     busy: false
@@ -2637,11 +2639,17 @@
   function askAssistant(question, opts) {
     opts = opts || {};
     if (opts.showUser !== false) userMessage(question);
-    var visualContext = opts.visualContext || state.currentVisualContext || null;
+    var visualContext = opts.visualContext || visualContextForQuestion(question) || state.currentVisualContext || null;
+    var visualContexts = opts.visualContexts || visualContextsForQuestion(question);
     return fetch('/api/ask', {
       method: 'POST',
       headers: { 'Content-Type': 'application/json' },
-      body: JSON.stringify({ question: question, history: askHistory.slice(-12), visual_context: visualContext })
+      body: JSON.stringify({
+        question: question,
+        history: askHistory.slice(-12),
+        visual_context: visualContext,
+        visual_contexts: visualContexts
+      })
     })
       .then(function (r) { return r.json(); })
       .then(function (answer) {
@@ -2778,6 +2786,51 @@
     };
   }
 
+  function rememberVisualContext(context) {
+    if (!context || !context.message_id) return context;
+    var existing = state.visualContexts.find(function (item) { return item.message_id === context.message_id; });
+    if (existing) {
+      Object.assign(existing, context);
+      context = existing;
+    } else {
+      state.visualCounter += 1;
+      context.visual_index = state.visualCounter;
+      context.visual_label = '图 ' + state.visualCounter;
+      state.visualContexts.push(context);
+      if (state.visualContexts.length > 10) state.visualContexts = state.visualContexts.slice(-10);
+    }
+    state.currentVisualContext = context;
+    return context;
+  }
+
+  function visualContextsForQuestion(question) {
+    var text = String(question || '').toLowerCase();
+    if (!/(这些|这几张|几张|全部图|所有图|all images|all pictures|these images)/.test(text)) return [];
+    return state.visualContexts.slice(-10);
+  }
+
+  function visualContextForQuestion(question) {
+    var text = String(question || '').toLowerCase();
+    if (!state.visualContexts.length) return null;
+    var match = text.match(/第\s*(\d+)\s*张|图\s*(\d+)/);
+    if (match) {
+      var index = Number(match[1] || match[2]);
+      return state.visualContexts.find(function (item) { return Number(item.visual_index || 0) === index; }) || null;
+    }
+    var cnMap = { '一': 1, '二': 2, '两': 2, '三': 3, '四': 4, '五': 5, '六': 6, '七': 7, '八': 8, '九': 9, '十': 10 };
+    var cn = text.match(/第\s*([一二两三四五六七八九十])\s*张/);
+    if (cn) {
+      return state.visualContexts.find(function (item) { return Number(item.visual_index || 0) === cnMap[cn[1]]; }) || null;
+    }
+    if (/(上一张|上张|前一张|previous image|previous picture)/.test(text)) {
+      return state.visualContexts.length >= 2 ? state.visualContexts[state.visualContexts.length - 2] : state.visualContexts[0];
+    }
+    if (/(最新|最近|刚才|这张|这个|current image|this image|last image)/.test(text)) {
+      return state.currentVisualContext;
+    }
+    return null;
+  }
+
   function updatePendingVisualClarification(result, visualContext) {
     result = result || {};
     var slot = result.slot_validation || {};
@@ -2823,7 +2876,8 @@
         : '图片已完成本地 OCR；默认只作为视觉上下文，不自动生成任务或日历事件。') +
       ' 不访问外网、不写外部日历。</div>' +
       '<div class="dD-embed task">' +
-      '<div class="dD-task-kind">OCR extracted · Needs verification</div>' +
+      '<div class="dD-task-kind">' + escapeHtml(result.visual_label || '') +
+        (result.visual_label ? ' · ' : '') + 'OCR extracted · Needs verification</div>' +
       '<div class="etitle">' + escapeHtml(result.filename || 'uploaded image') + '</div>' +
       '<div class="esrc">OCR ' + Number(ocr.confidence || 0).toFixed(2) +
         ' · ' + escapeHtml(ocr.parser || 'local_ocr') + warnings + '</div>' +
@@ -2902,7 +2956,8 @@
       .then(function (result) {
         if (result.error) throw new Error(result.error);
         var visualContext = visualContextFromUploadResult(result);
-        state.currentVisualContext = visualContext;
+        visualContext = rememberVisualContext(visualContext);
+        result.visual_label = visualContext.visual_label || '';
         updatePendingVisualClarification(result, visualContext);
         if (result.daily_summary) state.daily = result.daily_summary;
         state.taskView = 'all';
@@ -2977,7 +3032,8 @@
       .then(function (result) {
         if (result.error) throw new Error(result.error);
         var visualContext = visualContextFromUploadResult(result);
-        state.currentVisualContext = visualContext;
+        visualContext = rememberVisualContext(visualContext);
+        result.visual_label = visualContext.visual_label || '';
         updatePendingVisualClarification(result, visualContext);
         if (result.daily_summary) state.daily = result.daily_summary;
         state.taskView = 'all';

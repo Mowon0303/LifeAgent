@@ -39,6 +39,7 @@ def answer_with_workflow(
     history: list[dict[str, Any]] | None = None,
     calendar: list[dict[str, Any]] | None = None,
     visual_context: dict[str, Any] | None = None,
+    visual_contexts: list[dict[str, Any]] | None = None,
 ) -> AgentAnswer:
     runtime = runtime_for(provider)
     resolved_client = chat_client if chat_client is not None else chat_client_for(provider)
@@ -56,6 +57,7 @@ def answer_with_workflow(
         "memory_block": memory_block,
         "context_block": context_block,
         "visual_context": visual_context,
+        "visual_contexts": visual_contexts or [],
         "calendar": calendar or [],  # accepted deadlines = the overview's facts
     }
     answer: AgentAnswer | None = None
@@ -256,6 +258,7 @@ def _finalize_stage(state: dict[str, Any]) -> dict[str, Any]:
         calendar=list(state.get("calendar") or []),
         chat_client=state.get("chat_client"),  # CALENDAR_ACTION uses it to propose event slots
         visual_context=state.get("visual_context"),
+        visual_contexts=list(state.get("visual_contexts") or []),
     )
     state["answer"] = answer
     _append_trace(state, "finalize", {"confidence": answer.confidence, "uncertain": answer.uncertain})

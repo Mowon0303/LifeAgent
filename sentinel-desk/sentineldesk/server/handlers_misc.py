@@ -26,7 +26,7 @@ from ..extract import utc_now
 from ..relative_dates import resolve_relative_date
 from ..retention import plan_purge, purge, result_to_dict
 from ..vision.ocr import ocr_image_bytes
-from .helpers import sanitize_ask_history, sanitize_visual_context
+from .helpers import sanitize_ask_history, sanitize_visual_context, sanitize_visual_contexts
 
 if TYPE_CHECKING:  # pragma: no cover - typing only
     from urllib.parse import ParseResult
@@ -83,6 +83,7 @@ def handle_ask(h: "Handler", parsed: "ParseResult") -> None:
     raw_history = body.get("history") if isinstance(body, dict) else None
     history = sanitize_ask_history(raw_history)
     visual_context = sanitize_visual_context(body.get("visual_context") if isinstance(body, dict) else None)
+    visual_contexts = sanitize_visual_contexts(body.get("visual_contexts") if isinstance(body, dict) else None)
     # The task overview answers from accepted calendar deadlines (facts), not raw
     # extraction — so build the same calendar view the board uses and pass it in.
     calendar_items = build_calendar_items(
@@ -99,6 +100,7 @@ def handle_ask(h: "Handler", parsed: "ParseResult") -> None:
             history=history,
             calendar=calendar_items,
             visual_context=visual_context,
+            visual_contexts=visual_contexts,
         )
         h.send_json(
             {

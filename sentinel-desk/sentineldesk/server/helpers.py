@@ -86,6 +86,8 @@ def sanitize_visual_context(raw: object) -> dict[str, object] | None:
         "content_type": text_field("content_type"),
         "modality": text_field("modality"),
         "parser": text_field("parser"),
+        "visual_label": text_field("visual_label", 40),
+        "visual_index": int(raw.get("visual_index") or 0) if str(raw.get("visual_index") or "").isdigit() else 0,
         "confidence": confidence,
         "needs_verification": bool_field("needs_verification"),
         "create_tasks": bool_field("create_tasks"),
@@ -95,6 +97,23 @@ def sanitize_visual_context(raw: object) -> dict[str, object] | None:
     if not cleaned["text_preview"] and not cleaned["message_id"]:
         return None
     return cleaned
+
+
+def sanitize_visual_contexts(raw: object) -> list[dict[str, object]]:
+    if not isinstance(raw, list):
+        return []
+    contexts: list[dict[str, object]] = []
+    seen: set[str] = set()
+    for item in raw[-10:]:
+        cleaned = sanitize_visual_context(item)
+        if not cleaned:
+            continue
+        key = str(cleaned.get("message_id") or cleaned.get("source_id") or len(contexts))
+        if key in seen:
+            continue
+        seen.add(key)
+        contexts.append(cleaned)
+    return contexts
 
 
 def query_int(query: dict[str, list[str]], name: str, default: int) -> int:

@@ -34,6 +34,7 @@ def answer_question(
     calendar: list[dict] | None = None,
     chat_client: object | None = None,
     visual_context: dict[str, Any] | None = None,
+    visual_contexts: list[dict[str, Any]] | None = None,
 ) -> AgentAnswer:
     active_registry = registry or default_tool_registry()
     # intent_override carries the workflow's LLM-resolved intent; without it we
@@ -42,6 +43,9 @@ def answer_question(
     visual_instruction_answer = _future_visual_instruction_answer(question)
     if visual_instruction_answer is not None:
         return visual_instruction_answer
+    visual_group_answer = _visual_contexts_answer(question, visual_contexts or [])
+    if visual_group_answer is not None:
+        return visual_group_answer
     visual_answer = _current_visual_answer(question, visual_context, intent=intent)
     if visual_answer is not None:
         return visual_answer
@@ -246,6 +250,7 @@ _FUTURE_VISUAL_CLEAR_TERMS = (
     "forget",
 )
 _VISUAL_DEICTIC_TERMS = ("这张", "这个", "刚才", "刚刚", "this", "it")
+_VISUAL_GROUP_TERMS = ("这些", "这几张", "几张", "全部图", "所有图", "all images", "all pictures", "these images")
 _VISUAL_ASK_TERMS = (
     "说",
     "内容",
@@ -349,10 +354,12 @@ def _current_visual_answer(
     confidence = _visual_confidence(visual_context)
     source_id = _visual_source_id(visual_context)
     filename = str(visual_context.get("filename") or "uploaded image")
+    label = _visual_label(visual_context)
     metadata = {
         "current_visual_context": True,
         "visual_context_message_id": str(visual_context.get("message_id") or ""),
         "filename": filename,
+        "visual_label": label,
         "ocr_confidence": confidence,
         "needs_verification": bool(visual_context.get("needs_verification")),
         "_planned_tools_override": ["read_current_visual_context"],
@@ -389,7 +396,7 @@ def _current_visual_answer(
     if confidence:
         confidence_note += f"，OCR 置信度 {confidence:.2f}"
     answer = (
-        f"基于当前图片的本地 OCR（{confidence_note}），我读到：\n"
+        f"基于{label}的本地 OCR（{confidence_note}），我读到：\n"
         f"{text[:900]}"
     )
     return AgentAnswer(
@@ -403,6 +410,37 @@ def _current_visual_answer(
     )
 
 
+def _visual_contexts_answer(question: str, visual_contexts: list[dict[str, Any]]) -> AgentAnswer | None:
+    if len(visual_contexts) < 2 or not _question_refers_to_visual_group(question):
+        return None
+    if _looks_like_calendar_write_request(question) and not _looks_like_visual_read_only_request(question):
+        return None
+    lines: list[str] = ["这些图片的本地 OCR 摘要如下（都需要人工核对）："]
+    citations: list[Citation] = []
+    for context in visual_contexts[-10:]:
+        label = _visual_label(context)
+        text = str(context.get("text_preview") or "").strip()
+        confidence = _visual_confidence(context)
+        if text:
+            lines.append(f"{label}：OCR {confidence:.2f}，{text[:260]}")
+            citations.extend(_visual_citations(_visual_source_id(context), text))
+        else:
+            lines.append(f"{label}：没有识别出可读文字。")
+    return AgentAnswer(
+        intent=Intent.GENERAL,
+        answer="\n".join(lines),
+        confidence="medium",
+        citations=tuple(citations[:10]),
+        tool_calls=("read_visual_context_queue",),
+        uncertain=True,
+        metadata={
+            "visual_context_queue": True,
+            "visual_context_count": len(visual_contexts),
+            "_planned_tools_override": ["read_visual_context_queue"],
+        },
+    )
+
+
 def _question_refers_to_current_visual(question: str) -> bool:
     lowered = question.casefold()
     if any(term.casefold() in lowered for term in _VISUAL_EXPLICIT_TERMS):
@@ -410,6 +448,14 @@ def _question_refers_to_current_visual(question: str) -> bool:
     has_deictic = any(term.casefold() in lowered for term in _VISUAL_DEICTIC_TERMS)
     asks_about_content = any(term.casefold() in lowered for term in _VISUAL_ASK_TERMS)
     return has_deictic and asks_about_content
+
+
+def _question_refers_to_visual_group(question: str) -> bool:
+    lowered = question.casefold()
+    has_group = any(term.casefold() in lowered for term in _VISUAL_GROUP_TERMS)
+    has_visual = any(term.casefold() in lowered for term in _VISUAL_EXPLICIT_TERMS)
+    asks_about_content = any(term.casefold() in lowered for term in _VISUAL_ASK_TERMS)
+    return has_group and (has_visual or asks_about_content)
 
 
 def _looks_like_calendar_write_request(question: str) -> bool:
@@ -454,6 +500,17 @@ def _visual_source_id(visual_context: dict[str, Any]) -> str:
         return source_id
     message_id = str(visual_context.get("message_id") or "").strip()
     return f"email:{message_id}" if message_id else "current_visual_context"
+
+
+def _visual_label(visual_context: dict[str, Any]) -> str:
+    label = str(visual_context.get("visual_label") or "").strip()
+    if label:
+        return label
+    try:
+        index = int(visual_context.get("visual_index") or 0)
+    except (TypeError, ValueError):
+        index = 0
+    return f"图 {index}" if index > 0 else str(visual_context.get("filename") or "图片")
 
 
 def _visual_confidence(visual_context: dict[str, Any]) -> float:

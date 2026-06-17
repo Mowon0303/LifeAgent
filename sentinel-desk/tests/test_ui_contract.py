@@ -888,6 +888,8 @@ class AskContractTests(UiContractBase):
                         "source_id": "email:visual-upload-test",
                         "filename": "bill.png",
                         "content_type": "image/png",
+                        "visual_label": "图 2",
+                        "visual_index": 2,
                         "modality": "image_ocr",
                         "parser": "local_ocr",
                         "confidence": 0.91,
@@ -904,8 +906,52 @@ class AskContractTests(UiContractBase):
         self.assertIn("read_current_visual_context", answer["tool_calls"])
         self.assertTrue(answer["metadata"]["current_visual_context"])
         self.assertEqual(answer["metadata"]["filename"], "bill.png")
+        self.assertEqual(answer["metadata"]["visual_label"], "图 2")
+        self.assertIn("图 2", answer["answer"])
         self.assertEqual(answer["citations"][0]["source_id"], "email:visual-upload-test")
         self.assertEqual(answer["citations"][0]["source_type"], "visual_ocr")
+
+    def test_ask_summarizes_multiple_visual_contexts(self) -> None:
+        status, answer = self.json_request(
+            "POST",
+            "/api/ask",
+            body=json.dumps(
+                {
+                    "question": "这几张图说了什么？",
+                    "visual_contexts": [
+                        {
+                            "message_id": "visual-upload-1",
+                            "source_id": "email:visual-upload-1",
+                            "filename": "bill.png",
+                            "visual_label": "图 1",
+                            "visual_index": 1,
+                            "confidence": 0.91,
+                            "needs_verification": True,
+                            "text_preview": "Utility Bill\nAmount due: $142.17",
+                        },
+                        {
+                            "message_id": "visual-upload-2",
+                            "source_id": "email:visual-upload-2",
+                            "filename": "school.png",
+                            "visual_label": "图 2",
+                            "visual_index": 2,
+                            "confidence": 0.82,
+                            "needs_verification": True,
+                            "text_preview": "School Form\nSubmit by July 10, 2026",
+                        },
+                    ],
+                }
+            ),
+        )
+        self.assertEqual(status, 200)
+        self.assertIn("read_visual_context_queue", answer["tool_calls"])
+        self.assertTrue(answer["metadata"]["visual_context_queue"])
+        self.assertEqual(answer["metadata"]["visual_context_count"], 2)
+        self.assertIn("图 1", answer["answer"])
+        self.assertIn("Utility Bill", answer["answer"])
+        self.assertIn("图 2", answer["answer"])
+        self.assertIn("School Form", answer["answer"])
+        self.assertEqual({citation["source_id"] for citation in answer["citations"]}, {"email:visual-upload-1", "email:visual-upload-2"})
 
     def test_ask_visual_context_strips_raw_data_urls(self) -> None:
         status, answer = self.json_request(
@@ -1348,12 +1394,19 @@ class CalendarPageTests(UiContractBase):
             "function visualCreateTaskDecision",
             "function updatePendingVisualClarification",
             "function sendVisualClarification",
+            "function rememberVisualContext",
+            "function visualContextForQuestion",
+            "function visualContextsForQuestion",
             "function sendComposer",
             "pendingVisual",
             "currentVisualContext",
+            "visualContexts",
+            "visualCounter",
             "pendingVisualInstruction",
             "pendingVisualClarification",
             "visual_context",
+            "visual_contexts",
+            "visual_label",
             "create_tasks_source",
             "/api/email/visual-clarify",
             "请输入你要我基于图片做什么",
