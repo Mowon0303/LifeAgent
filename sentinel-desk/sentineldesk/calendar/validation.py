@@ -111,7 +111,9 @@ def _line_can_be_title(line: str) -> bool:
         return False
     if re.fullmatch(r"[$€£¥￥]?\s*[0-9][0-9,]*(?:\.[0-9]{1,2})?", value):
         return False
-    if not re.search(r"[A-Za-z]", value):
+    if re.search(r"\b(deadline|due date|date)\b|截止|日期", lower):
+        return False
+    if not re.search(r"[A-Za-z\u4e00-\u9fff]", value):
         return False
     return True
 

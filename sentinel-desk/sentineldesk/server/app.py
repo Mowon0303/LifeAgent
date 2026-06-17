@@ -76,6 +76,7 @@ POST_ROUTES: list[Route] = [
     Route("/api/tasks/review/undo", tasks.handle_tasks_review_undo),
     Route("/api/tasks/review", tasks.handle_tasks_review),
     Route("/api/email/visual-upload", misc.handle_email_visual_upload),
+    Route("/api/email/visual-clarify", misc.handle_email_visual_clarify),
     Route("/api/daily/run", daily_gmail.handle_daily_run),
     Route("/api/gmail/sync", daily_gmail.handle_gmail_sync),
     Route("/api/retention/purge", misc.handle_retention_purge),

@@ -23,6 +23,7 @@ from ..email.extract import extract_email_facts
 from ..email.ingest import stored_email_messages
 from ..email.models import EmailMessage
 from ..extract import utc_now
+from ..relative_dates import resolve_relative_date
 from ..retention import plan_purge, purge, result_to_dict
 from ..vision.ocr import ocr_image_bytes
 from .helpers import sanitize_ask_history, sanitize_visual_context
@@ -273,6 +274,112 @@ def handle_email_visual_upload(h: "Handler", parsed: "ParseResult") -> None:
     )
 
 
+def handle_email_visual_clarify(h: "Handler", parsed: "ParseResult") -> None:
+    body = h.read_json_body()
+    message_id = str(body.get("message_id") or "").strip()
+    clarification = str(body.get("clarification") or body.get("text") or "").strip()
+    if not message_id:
+        h.send_json({"error": "message_id field required"}, status=400)
+        return
+    if not clarification:
+        h.send_json({"error": "clarification field required"}, status=400)
+        return
+
+    db.init_db(h.paths)
+    row = _stored_visual_message_row(h.paths, message_id)
+    if not row:
+        h.send_json({"error": "visual evidence not found"}, status=404)
+        return
+    if not _row_has_visual_ocr(row):
+        h.send_json({"error": "message is not visual OCR evidence"}, status=400)
+        return
+
+    now = utc_now()
+    original_ocr = _row_ocr_text(row)
+    normalized_clarification = _normalize_visual_clarification(clarification, today=now[:10])
+    message = _clarified_visual_message(row, clarification=clarification, normalized=normalized_clarification)
+    facts = extract_email_facts(message, deadline_gate=deadline_gate_for_paths(h.paths))
+    title_probe_text = "\n".join(part for part in (original_ocr, clarification) if part)
+    slot_validation = validate_visual_calendar_slots(facts, ocr_text=title_probe_text, evidence_uri=message.source_id)
+    persisted_facts = list(slot_validation.facts or tuple(facts))
+    message_row_id = db.upsert_email_message(h.paths, message=message, facts=persisted_facts, ingested_at=now)
+    calendar_row_ids: list[int] = []
+    if slot_validation.status == "ready":
+        for event in slot_validation.draft.events:
+            calendar_row_ids.append(
+                db.upsert_calendar_draft(
+                    h.paths,
+                    event=event,
+                    created_at=now,
+                    updated_at=now,
+                    sync_state="local_draft",
+                )
+            )
+    db.insert_audit_event(
+        h.paths,
+        action="email.visual_clarify",
+        actor="system",
+        subject="email_messages",
+        capability="email_read",
+        side_effect="local_db_write",
+        allowed=True,
+        confirmation_id="",
+        metadata={
+            "messages_seen": 1,
+            "messages_persisted": 1,
+            "facts_extracted": len(persisted_facts),
+            "deadline_events_drafted": len(calendar_row_ids),
+            "create_tasks": True,
+            "create_tasks_source": "clarification",
+            "slot_validation_status": slot_validation.status,
+            "missing_fields": list(slot_validation.missing_fields),
+        },
+        created_at=now,
+    )
+    refreshed = _stored_message_row(h.paths, message_id) or {}
+    facts_payload = list(refreshed.get("facts") or [])
+    daily_summary = build_daily_landing_summary(h.paths, task_limit=20, calendar_limit=20, actor="dashboard", record_audit=False)
+    summary = {
+        "messages_seen": 1,
+        "messages_persisted": 1,
+        "facts_extracted": len(persisted_facts),
+        "deadline_events_drafted": len(calendar_row_ids),
+        "message_row_ids": [message_row_id],
+        "calendar_draft_row_ids": calendar_row_ids,
+        "confirmation_required": bool(calendar_row_ids),
+        "slot_validation": slot_validation.to_dict(),
+        "visual_clarification": True,
+    }
+    h.send_json(
+        {
+            "status": "ready",
+            "mode": "visual_clarification",
+            "message_id": message_id,
+            "filename": _row_filename(row),
+            "content_type": _row_content_type(row),
+            "create_tasks": True,
+            "create_tasks_source": "clarification",
+            "slot_validation": slot_validation.to_dict(),
+            "ocr": {
+                "text_preview": original_ocr[:1000],
+                "text_length": len(original_ocr),
+                "confidence": _row_ocr_confidence(row),
+                "warnings": _row_parser_warnings(row),
+                "parser": _row_parser(row),
+                "modality": _row_modality(row),
+                "needs_verification": True,
+            },
+            "clarification": clarification[:500],
+            "facts": facts_payload,
+            "fact_count": len(facts_payload),
+            "ingest": summary,
+            "daily_summary": daily_summary,
+            "external_network": False,
+            "external_writes_performed": False,
+        }
+    )
+
+
 def handle_retention_purge(h: "Handler", parsed: "ParseResult") -> None:
     query = parse_qs(parsed.query)
     before = query.get("before", [""])[0]
@@ -317,3 +424,119 @@ def _safe_upload_name(filename: str) -> str:
     name = Path(filename or "uploaded-image.png").name
     name = re.sub(r"[^A-Za-z0-9._-]+", "-", name).strip(".-")
     return name or "uploaded-image.png"
+
+
+def _stored_message_row(paths, message_id: str) -> dict | None:
+    return next((item for item in db.list_email_messages(paths, limit=5000) if item.get("message_id") == message_id), None)
+
+
+def _stored_visual_message_row(paths, message_id: str) -> dict | None:
+    row = _stored_message_row(paths, message_id)
+    if not row:
+        return None
+    return row
+
+
+def _row_has_visual_ocr(row: dict) -> bool:
+    if str(row.get("message_id") or "").startswith("visual-upload-"):
+        return True
+    for metadata in row.get("attachment_metadata") or []:
+        if isinstance(metadata, dict) and str(metadata.get("modality") or "") in {"image_ocr", "scanned_pdf_ocr"}:
+            return True
+    return False
+
+
+def _row_ocr_text(row: dict) -> str:
+    return "\n".join(str(item) for item in row.get("attachment_texts") or () if str(item or "").strip()).strip()
+
+
+def _clarified_visual_message(row: dict, *, clarification: str, normalized: str) -> EmailMessage:
+    body_parts = ["Local visual evidence provided by user."]
+    if clarification:
+        body_parts.append("User clarification:\n" + clarification)
+    if normalized:
+        body_parts.append("Normalized clarification:\n" + normalized)
+    return EmailMessage(
+        message_id=str(row.get("message_id") or ""),
+        thread_id=str(row.get("thread_id") or "visual-upload"),
+        sender=str(row.get("sender") or "local-evidence@lifeagent.local"),
+        subject=str(row.get("subject") or "Image evidence"),
+        received_at=str(row.get("received_at") or utc_now()),
+        body_text="\n\n".join(body_parts),
+        attachment_texts=tuple(str(item) for item in row.get("attachment_texts") or ()),
+        attachment_names=tuple(str(item) for item in row.get("attachment_names") or ()),
+        attachment_metadata=tuple(
+            {str(key): str(value) for key, value in item.items()}
+            for item in row.get("attachment_metadata") or ()
+            if isinstance(item, dict)
+        ),
+        source_type=str(row.get("source_type") or "email"),
+        trust_label=str(row.get("trust_label") or "email_evidence"),
+        labels=tuple(str(item) for item in row.get("labels") or ()),
+        list_unsubscribe=str(row.get("list_unsubscribe") or ""),
+    )
+
+
+def _normalize_visual_clarification(clarification: str, *, today: str) -> str:
+    lines: list[str] = []
+    relative = resolve_relative_date(clarification, today)
+    if relative:
+        lines.append(f"Deadline: {relative}")
+    for value in _chinese_month_day_dates(clarification, today=today):
+        line = f"Deadline: {value}"
+        if line not in lines:
+            lines.append(line)
+    return "\n".join(lines)
+
+
+_CN_MONTH_DAY_RE = re.compile(r"(?:(\d{4})\s*[年/-]\s*)?(\d{1,2})\s*月\s*(\d{1,2})\s*[日号]?")
+
+
+def _chinese_month_day_dates(text: str, *, today: str) -> list[str]:
+    year_default = today[:4] if re.match(r"\d{4}", today) else utc_now()[:4]
+    values: list[str] = []
+    for match in _CN_MONTH_DAY_RE.finditer(text):
+        year = int(match.group(1) or year_default)
+        month = int(match.group(2))
+        day = int(match.group(3))
+        if 1 <= month <= 12 and 1 <= day <= 31:
+            values.append(f"{year:04d}-{month:02d}-{day:02d}")
+    return values
+
+
+def _first_attachment_metadata(row: dict) -> dict:
+    for metadata in row.get("attachment_metadata") or []:
+        if isinstance(metadata, dict):
+            return metadata
+    return {}
+
+
+def _row_filename(row: dict) -> str:
+    names = [str(item) for item in row.get("attachment_names") or () if str(item or "").strip()]
+    if names:
+        return names[0]
+    return str(_first_attachment_metadata(row).get("attachment_name") or "uploaded image")
+
+
+def _row_content_type(row: dict) -> str:
+    return str(_first_attachment_metadata(row).get("content_type") or "image/png")
+
+
+def _row_ocr_confidence(row: dict) -> float:
+    try:
+        return float(_first_attachment_metadata(row).get("ocr_confidence") or 0)
+    except (TypeError, ValueError):
+        return 0.0
+
+
+def _row_parser_warnings(row: dict) -> list[str]:
+    value = str(_first_attachment_metadata(row).get("parser_warnings") or "")
+    return [item.strip() for item in value.split(",") if item.strip()]
+
+
+def _row_parser(row: dict) -> str:
+    return str(_first_attachment_metadata(row).get("parser") or "local_ocr")
+
+
+def _row_modality(row: dict) -> str:
+    return str(_first_attachment_metadata(row).get("modality") or "image_ocr")

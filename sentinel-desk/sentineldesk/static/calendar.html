@@ -609,6 +609,7 @@
     pendingVisual: null,      // composer-attached image; uploaded only when user sends text
     currentVisualContext: null, // last sent image OCR summary for visual follow-up turns
     pendingVisualInstruction: null, // session-only directive for future pasted images
+    pendingVisualClarification: null, // existing visual evidence waiting for missing slots
     busy: false
   };
   state.categories = loadCategories();
@@ -2777,6 +2778,23 @@
     };
   }
 
+  function updatePendingVisualClarification(result, visualContext) {
+    result = result || {};
+    var slot = result.slot_validation || {};
+    if (result.create_tasks && slot.status && slot.status !== 'ready') {
+      state.pendingVisualClarification = {
+        message_id: result.message_id || '',
+        filename: result.filename || '',
+        slot_validation: slot,
+        visualContext: visualContext || visualContextFromUploadResult(result)
+      };
+      return;
+    }
+    if (result.create_tasks || result.mode === 'visual_clarification') {
+      state.pendingVisualClarification = null;
+    }
+  }
+
   function visualUploadResultHtml(result) {
     var ocr = result.ocr || {};
     var facts = result.facts || [];
@@ -2797,7 +2815,9 @@
       (needsClarification
         ? '图片已完成本地 OCR，但创建日历候选前还需要补充信息。'
         : createsTasks
-        ? (source === 'session_instruction'
+        ? (source === 'clarification'
+          ? '图片已结合你的补充信息生成待确认候选。'
+          : source === 'session_instruction'
           ? '图片已作为本地视觉证据写入，并按本次会话指令生成待确认候选。'
           : '图片已作为本地视觉证据写入，并按你的请求生成待确认候选。')
         : '图片已完成本地 OCR；默认只作为视觉上下文，不自动生成任务或日历事件。') +
@@ -2847,6 +2867,68 @@
     return visualCreateTaskDecision(question).createTasks;
   }
 
+  function isCancelVisualClarification(question) {
+    var text = String(question || '').toLowerCase();
+    return /(取消|算了|先不用|先别|不用了|不要了|不加了|cancel|stop|never mind)/.test(text);
+  }
+
+  function shouldUseVisualClarification(question) {
+    if (!state.pendingVisualClarification) return false;
+    if (isCancelVisualClarification(question)) return false;
+    if (isVisualReadOnlyRequest(question)) return false;
+    return !!String(question || '').trim();
+  }
+
+  function sendVisualClarification(question) {
+    var pending = state.pendingVisualClarification;
+    if (!pending || !pending.message_id) return askAssistant(question);
+    if (state.busy) {
+      showToast('助手正在处理上一条请求。');
+      return;
+    }
+    state.busy = true;
+    userMessage(question);
+    botMessage('<div class="dD-body">正在把你的补充信息接回刚才那张图，并重新生成待确认候选。</div>', { ghost: true });
+    return fetch('/api/email/visual-clarify', {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({
+        message_id: pending.message_id,
+        clarification: question,
+        create_tasks_source: 'clarification'
+      })
+    })
+      .then(function (r) { return r.json(); })
+      .then(function (result) {
+        if (result.error) throw new Error(result.error);
+        var visualContext = visualContextFromUploadResult(result);
+        state.currentVisualContext = visualContext;
+        updatePendingVisualClarification(result, visualContext);
+        if (result.daily_summary) state.daily = result.daily_summary;
+        state.taskView = 'all';
+        state.taskGroup = 'unread';
+        state.taskCursor = 0;
+        state.emailCursor = 0;
+        return refresh().then(function () {
+          botMessage(visualUploadResultHtml(result));
+          if (result.create_tasks && result.slot_validation && result.slot_validation.status !== 'ready') {
+            return null;
+          }
+          if (result.create_tasks && result.ingest &&
+              ((result.ingest.facts_extracted || 0) > 0 || (result.ingest.deadline_events_drafted || 0) > 0)) {
+            offerNextTaskSuggestion({ scroll: true });
+          }
+          return null;
+        });
+      })
+      .catch(function (err) {
+        botMessage('<div class="dD-body uncertain">补充信息处理失败：' + escapeHtml(err.message || err) + '</div>');
+      })
+      .finally(function () {
+        state.busy = false;
+      });
+  }
+
   function uploadVisualEvidenceFile(file, source, question) {
     if (!file) return;
     if (!String(file.type || '').startsWith('image/')) {
@@ -2865,6 +2947,7 @@
     var createDecision = visualCreateTaskDecision(note);
     var createTasks = createDecision.createTasks;
     state.busy = true;
+    state.pendingVisualClarification = null;
     clearPendingVisualAttachment();
     userVisualMessage(note, file);
     botMessage('<div class="dD-body">' +
@@ -2895,6 +2978,7 @@
         if (result.error) throw new Error(result.error);
         var visualContext = visualContextFromUploadResult(result);
         state.currentVisualContext = visualContext;
+        updatePendingVisualClarification(result, visualContext);
         if (result.daily_summary) state.daily = result.daily_summary;
         state.taskView = 'all';
         state.taskGroup = 'unread';
@@ -2937,6 +3021,18 @@
     }
     if (!text) return;
     input.value = '';
+    if (state.pendingVisualClarification) {
+      if (isCancelVisualClarification(text)) {
+        state.pendingVisualClarification = null;
+        userMessage(text);
+        botMessage('<div class="dD-body">已取消这张图的补充流程；没有生成新的日历候选。</div>');
+        return;
+      }
+      if (shouldUseVisualClarification(text)) {
+        sendVisualClarification(text);
+        return;
+      }
+    }
     askAssistant(text);
   }
 

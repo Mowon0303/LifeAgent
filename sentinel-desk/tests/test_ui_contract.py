@@ -1104,6 +1104,97 @@ class VisualUploadContractTests(UiContractBase):
             any(message_source in set(item.get("source_ids") or []) for item in db.list_calendar_drafts(self.paths, limit=100))
         )
 
+    def test_visual_clarification_adds_missing_date_and_drafts_event(self) -> None:
+        image_data = base64.b64encode(b"fake image bytes").decode("ascii")
+        with mock.patch(
+            "sentineldesk.server.handlers_misc.ocr_image_bytes",
+            return_value=VisionOcrResult(
+                "Utility Bill\nAmount due: $142.17\nPlease pay soon.",
+                confidence=0.91,
+                page_count=1,
+            ),
+        ):
+            status, upload = self.json_request(
+                "POST",
+                "/api/email/visual-upload",
+                body=json.dumps(
+                    {
+                        "filename": "bill.png",
+                        "content_type": "image/png",
+                        "data_url": f"data:image/png;base64,{image_data}",
+                        "note": "把这张图加入日历",
+                        "create_tasks": True,
+                    }
+                ),
+            )
+        self.assertEqual(status, 200)
+        self.assertEqual(upload["slot_validation"]["status"], "needs_clarification")
+        status, clarified = self.json_request(
+            "POST",
+            "/api/email/visual-clarify",
+            body=json.dumps({"message_id": upload["message_id"], "clarification": "7月8日"}),
+        )
+        self.assertEqual(status, 200)
+        self.assertEqual(clarified["mode"], "visual_clarification")
+        self.assertEqual(clarified["create_tasks_source"], "clarification")
+        self.assertEqual(clarified["slot_validation"]["status"], "ready")
+        self.assertEqual(clarified["ingest"]["deadline_events_drafted"], 1)
+        self.assertTrue(clarified["ingest"]["confirmation_required"])
+        message_source = f"email:{upload['message_id']}"
+        draft = next(
+            item for item in db.list_calendar_drafts(self.paths, limit=100)
+            if message_source in set(item.get("source_ids") or [])
+        )
+        self.assertEqual(draft["title"], "Utility Bill")
+        self.assertEqual(draft["date_text"], "2026-07-08")
+        row = next(item for item in db.list_email_messages(self.paths, limit=20) if item["message_id"] == upload["message_id"])
+        self.assertIn("Utility Bill", row["attachment_texts"][0])
+        self.assertIn("User clarification", row["body_text"])
+
+    def test_visual_clarification_adds_missing_title_and_drafts_event(self) -> None:
+        image_data = base64.b64encode(b"fake image bytes").decode("ascii")
+        with mock.patch(
+            "sentineldesk.server.handlers_misc.ocr_image_bytes",
+            return_value=VisionOcrResult("July 8, 2026", confidence=0.91, page_count=1),
+        ):
+            status, upload = self.json_request(
+                "POST",
+                "/api/email/visual-upload",
+                body=json.dumps(
+                    {
+                        "filename": "date-only.png",
+                        "content_type": "image/png",
+                        "data_url": f"data:image/png;base64,{image_data}",
+                        "note": "把这张图加入日历",
+                        "create_tasks": True,
+                    }
+                ),
+            )
+        self.assertEqual(status, 200)
+        self.assertIn("title", upload["slot_validation"]["missing_fields"])
+        status, clarified = self.json_request(
+            "POST",
+            "/api/email/visual-clarify",
+            body=json.dumps({"message_id": upload["message_id"], "clarification": "Utility Bill"}),
+        )
+        self.assertEqual(status, 200)
+        self.assertEqual(clarified["slot_validation"]["status"], "ready")
+        message_source = f"email:{upload['message_id']}"
+        draft = next(
+            item for item in db.list_calendar_drafts(self.paths, limit=100)
+            if message_source in set(item.get("source_ids") or [])
+        )
+        self.assertEqual(draft["title"], "Utility Bill")
+
+    def test_visual_clarification_rejects_unknown_message(self) -> None:
+        status, result = self.json_request(
+            "POST",
+            "/api/email/visual-clarify",
+            body=json.dumps({"message_id": "missing", "clarification": "July 8, 2026"}),
+        )
+        self.assertEqual(status, 404)
+        self.assertIn("not found", result["error"])
+
     def test_visual_upload_preserves_session_instruction_source(self) -> None:
         image_data = base64.b64encode(b"fake image bytes").decode("ascii")
         with mock.patch(
@@ -1255,12 +1346,16 @@ class CalendarPageTests(UiContractBase):
             "function visualContextFromUploadResult",
             "function handleVisualInstructionMetadata",
             "function visualCreateTaskDecision",
+            "function updatePendingVisualClarification",
+            "function sendVisualClarification",
             "function sendComposer",
             "pendingVisual",
             "currentVisualContext",
             "pendingVisualInstruction",
+            "pendingVisualClarification",
             "visual_context",
             "create_tasks_source",
+            "/api/email/visual-clarify",
             "请输入你要我基于图片做什么",
             "addEventListener('paste'",
             "attachVisualEvidenceFile(file, 'paste')",
