@@ -950,6 +950,7 @@ class CalendarPageTests(UiContractBase):
             'id="aiInput"',
             'id="imageUploadButton"',
             'id="imageFileInput"',
+            'id="visualAttachmentChip"',
             'data-view="month"',
             'data-view="week"',
             'data-view="day"',
@@ -1014,9 +1015,16 @@ class CalendarPageTests(UiContractBase):
             "function gmailReadinessPanel",
             "function gmailSyncDiagnosticsPanel",
             "function uploadVisualEvidenceFile",
+            "function attachVisualEvidenceFile",
+            "function sendComposer",
+            "pendingVisual",
+            "请输入你要我基于图片做什么",
             "addEventListener('paste'",
+            "attachVisualEvidenceFile(file, 'paste')",
         ):
             self.assertIn(marker, html)
+        self.assertNotIn("uploadVisualEvidenceFile(file, 'paste')", html)
+        self.assertNotIn("if (file) uploadVisualEvidenceFile(file, 'upload')", html)
 
     def test_calendar_page_refreshes_summary_after_actions(self) -> None:
         _, _, body = self.request("GET", "/")

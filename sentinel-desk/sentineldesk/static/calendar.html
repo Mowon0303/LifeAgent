@@ -287,14 +287,27 @@
   /* composer */
   .dD-comp { padding:10px 16px 18px; }
   .dD-compbox { background:#FBF8F1; border:1px solid #E4DBC9; border-radius:13px; padding:11px 12px;
-    display:flex; align-items:center; gap:11px; }
+    display:flex; align-items:center; gap:11px; flex-wrap:wrap; }
   .dD-plus { width:26px; height:26px; border-radius:50%; border:0; background:#E6DECD; color:#8A7F6D; flex:none;
     display:flex; align-items:center; justify-content:center; font-size:18px; line-height:1; cursor:pointer; font-family:inherit; }
   .dD-plus:hover { background:#DCD1BD; color:#5C5446; }
-  .dD-compbox input { flex:1; font-size:14px; color:#393429; background:transparent; border:0; outline:none;
+  .dD-compbox input { flex:1; min-width:0; font-size:14px; color:#393429; background:transparent; border:0; outline:none;
     font-family:'IBM Plex Sans',sans-serif; }
   .dD-compbox input::placeholder { color:#B3A893; }
   .dD-tools { display:flex; gap:12px; color:#B3A893; font-size:16px; }
+  .dD-visual-chip { flex:1 0 100%; display:flex; align-items:center; gap:9px; min-width:0; border:1px solid #E2D6C1;
+    border-radius:8px; background:#F4EFE5; padding:7px 9px; }
+  .dD-visual-chip[hidden] { display:none; }
+  .dD-visual-chip img { width:34px; height:34px; border-radius:6px; object-fit:cover; border:1px solid #D8CBB5; flex:none; }
+  .dD-visual-meta { min-width:0; flex:1; }
+  .dD-visual-name { font-size:12.5px; font-weight:600; color:#3A352D; overflow:hidden; text-overflow:ellipsis; white-space:nowrap; }
+  .dD-visual-sub { font-size:11px; color:#8A7F6D; margin-top:1px; }
+  .dD-visual-remove { width:24px; height:24px; border:0; border-radius:50%; background:#E6DECD; color:#6B6253;
+    cursor:pointer; font-size:16px; line-height:1; font-family:inherit; flex:none; }
+  .dD-visual-remove:hover { background:#DCD1BD; color:#3A352D; }
+  .dD-sent-attachment { display:inline-flex; align-items:center; gap:6px; margin-top:6px; padding:5px 8px;
+    border-radius:8px; background:#E8F0E6; color:#3F6F3C; font-size:12px; font-weight:600; max-width:260px; }
+  .dD-sent-attachment span { overflow:hidden; text-overflow:ellipsis; white-space:nowrap; }
 
   /* ---- compact review panel ---- */
   .dD-daily-head { font-size:14px; font-weight:600; color:#3A352D; margin-bottom:2px; }
@@ -402,6 +415,7 @@
       <div class="dD-compbox">
         <button type="button" class="dD-plus" id="imageUploadButton" title="上传图片证据">+</button>
         <input type="file" id="imageFileInput" accept="image/*" hidden>
+        <div class="dD-visual-chip" id="visualAttachmentChip" hidden></div>
         <input id="aiInput" placeholder="发消息，或粘贴邮件截图…" autocomplete="off">
         <span class="dD-tools">⏎</span>
       </div>
@@ -592,6 +606,7 @@
     alldayExpanded: false,   // week/day all-day band expanded to show every deadline
     categories: {},           // key -> {key,label,color}, customizable, localStorage-backed
     eventCategory: {},        // eventId -> category key, localStorage-backed
+    pendingVisual: null,      // composer-attached image; uploaded only when user sends text
     busy: false
   };
   state.categories = loadCategories();
@@ -2616,9 +2631,10 @@
 
   var askHistory = [];  // recent {question, intent, answer} turns; server budgets/compacts them
 
-  function askAssistant(question) {
-    userMessage(question);
-    fetch('/api/ask', {
+  function askAssistant(question, opts) {
+    opts = opts || {};
+    if (opts.showUser !== false) userMessage(question);
+    return fetch('/api/ask', {
       method: 'POST',
       headers: { 'Content-Type': 'application/json' },
       body: JSON.stringify({ question: question, history: askHistory.slice(-12) })
@@ -2654,6 +2670,69 @@
       .catch(function (err) { botMessage('<div class="dD-body uncertain">请求失败：' + escapeHtml(err) + '</div>'); });
   }
 
+  function userVisualMessage(question, file) {
+    feed.insertAdjacentHTML('beforeend',
+      '<div class="dD-msg right"><div class="dD-mc">' +
+      '<div class="dD-hl"><span class="dD-ts">' + nowStamp() + '</span><span class="dD-un me">你</span></div>' +
+      '<div class="dD-body">' + escapeHtml(question) + '</div>' +
+      '<div class="dD-sent-attachment">图片 <span>' + escapeHtml(file.name || 'clipboard image') + '</span></div>' +
+      '</div><div class="dD-av me">我</div></div>');
+    feed.scrollTop = feed.scrollHeight;
+  }
+
+  function formatBytes(size) {
+    if (!Number.isFinite(size) || size <= 0) return '';
+    if (size < 1024) return size + ' B';
+    if (size < 1024 * 1024) return Math.round(size / 1024) + ' KB';
+    return (size / (1024 * 1024)).toFixed(1) + ' MB';
+  }
+
+  function clearPendingVisualAttachment() {
+    if (state.pendingVisual && state.pendingVisual.previewUrl) URL.revokeObjectURL(state.pendingVisual.previewUrl);
+    state.pendingVisual = null;
+    renderVisualAttachmentChip();
+  }
+
+  function renderVisualAttachmentChip() {
+    var chip = document.getElementById('visualAttachmentChip');
+    if (!chip) return;
+    var pending = state.pendingVisual;
+    if (!pending) {
+      chip.hidden = true;
+      chip.innerHTML = '';
+      return;
+    }
+    chip.hidden = false;
+    chip.innerHTML =
+      '<img src="' + escapeHtml(pending.previewUrl || '') + '" alt="">' +
+      '<div class="dD-visual-meta">' +
+      '<div class="dD-visual-name">' + escapeHtml(pending.file.name || 'clipboard image') + '</div>' +
+      '<div class="dD-visual-sub">已挂载 · 输入需求后按 Enter 发送' +
+      (pending.file.size ? ' · ' + escapeHtml(formatBytes(pending.file.size)) : '') + '</div>' +
+      '</div>' +
+      '<button type="button" class="dD-visual-remove" data-act="visual-remove" title="移除图片">×</button>';
+  }
+
+  function attachVisualEvidenceFile(file, source) {
+    if (!file) return;
+    if (!String(file.type || '').startsWith('image/')) {
+      showToast('只支持图片文件。');
+      return;
+    }
+    if (file.size > 8 * 1024 * 1024) {
+      showToast('图片太大，当前限制 8MB。');
+      return;
+    }
+    clearPendingVisualAttachment();
+    state.pendingVisual = {
+      file: file,
+      source: source,
+      previewUrl: URL.createObjectURL(file)
+    };
+    renderVisualAttachmentChip();
+    showToast('图片已挂载。输入你要我做什么后按 Enter。', { duration: 5000 });
+  }
+
   function readFileAsDataUrl(file) {
     return new Promise(function (resolve, reject) {
       var reader = new FileReader();
@@ -2685,7 +2764,7 @@
       '</div>';
   }
 
-  function uploadVisualEvidenceFile(file, source) {
+  function uploadVisualEvidenceFile(file, source, question) {
     if (!file) return;
     if (!String(file.type || '').startsWith('image/')) {
       showToast('只支持图片文件。');
@@ -2699,11 +2778,11 @@
       showToast('助手正在处理上一条请求。');
       return;
     }
-    var input = document.getElementById('aiInput');
-    var note = input ? input.value.trim() : '';
+    var note = String(question || '').trim();
     state.busy = true;
-    userMessage((source === 'paste' ? '粘贴图片' : '上传图片') + '：' + (file.name || 'clipboard image'));
-    botMessage('<div class="dD-body">正在本地 OCR 这张图片，并把结果作为待确认视觉证据写入。</div>', { ghost: true });
+    clearPendingVisualAttachment();
+    userVisualMessage(note, file);
+    botMessage('<div class="dD-body">正在本地 OCR 这张图片，并按你的请求把结果作为待确认视觉证据处理。</div>', { ghost: true });
     readFileAsDataUrl(file)
       .then(function (dataUrl) {
         return fetch('/api/email/visual-upload', {
@@ -2729,6 +2808,7 @@
         return refresh().then(function () {
           botMessage(visualUploadResultHtml(result));
           offerNextTaskSuggestion({ scroll: true });
+          return askAssistant(note, { showUser: false });
         });
       })
       .catch(function (err) {
@@ -2737,6 +2817,25 @@
       .finally(function () {
         state.busy = false;
       });
+  }
+
+  function sendComposer() {
+    var input = document.getElementById('aiInput');
+    if (!input) return;
+    var text = input.value.trim();
+    var pending = state.pendingVisual;
+    if (pending) {
+      if (!text) {
+        showToast('请输入你要我基于图片做什么。');
+        return;
+      }
+      input.value = '';
+      uploadVisualEvidenceFile(pending.file, pending.source, text);
+      return;
+    }
+    if (!text) return;
+    input.value = '';
+    askAssistant(text);
   }
 
   // ---------- events ----------
@@ -2903,10 +3002,13 @@
   if (imageFileInput) {
     imageFileInput.addEventListener('change', function (e) {
       var file = e.target.files && e.target.files[0];
-      if (file) uploadVisualEvidenceFile(file, 'upload');
+      if (file) attachVisualEvidenceFile(file, 'upload');
       e.target.value = '';
     });
   }
+  document.getElementById('visualAttachmentChip').addEventListener('click', function (e) {
+    if (e.target.closest('[data-act="visual-remove"]')) clearPendingVisualAttachment();
+  });
   aiInput.addEventListener('paste', function (e) {
     var items = e.clipboardData && e.clipboardData.items;
     if (!items) return;
@@ -2916,7 +3018,7 @@
         var file = item.getAsFile();
         if (file) {
           e.preventDefault();
-          uploadVisualEvidenceFile(file, 'paste');
+          attachVisualEvidenceFile(file, 'paste');
         }
         return;
       }
@@ -2924,10 +3026,7 @@
   });
   aiInput.addEventListener('keydown', function (e) {
     if (e.key !== 'Enter') return;
-    var text = e.target.value.trim();
-    if (!text) return;
-    e.target.value = '';
-    askAssistant(text);
+    sendComposer();
   });
 
   // header bell / search icons + the panel's own clicks
