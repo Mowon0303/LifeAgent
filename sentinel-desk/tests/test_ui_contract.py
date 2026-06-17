@@ -874,6 +874,41 @@ class VisualUploadContractTests(UiContractBase):
         self.assertEqual(status, 400)
         self.assertIn("data_url", payload["error"])
 
+    def test_visual_upload_defaults_to_visual_only_without_task_or_calendar_draft(self) -> None:
+        image_data = base64.b64encode(b"fake image bytes").decode("ascii")
+        with mock.patch(
+            "sentineldesk.server.handlers_misc.ocr_image_bytes",
+            return_value=VisionOcrResult(
+                "Utility Bill\nAmount due: $142.17\nPlease pay by July 8, 2026.",
+                confidence=0.91,
+                page_count=1,
+            ),
+        ):
+            status, result = self.json_request(
+                "POST",
+                "/api/email/visual-upload",
+                body=json.dumps(
+                    {
+                        "filename": "bill.png",
+                        "content_type": "image/png",
+                        "data_url": f"data:image/png;base64,{image_data}",
+                        "note": "这张图说了什么，不要写入日历",
+                    }
+                ),
+            )
+        self.assertEqual(status, 200)
+        self.assertFalse(result["create_tasks"])
+        self.assertEqual(result["facts"], [])
+        self.assertEqual(result["ingest"]["facts_extracted"], 0)
+        self.assertEqual(result["ingest"]["deadline_events_drafted"], 0)
+        self.assertFalse(result["ingest"]["confirmation_required"])
+        row = next(item for item in db.list_email_messages(self.paths, limit=20) if item["message_id"] == result["message_id"])
+        self.assertEqual(row["facts"], [])
+        self.assertEqual(row["attachment_metadata"][0]["modality"], "image_ocr")
+        status, tasks = self.json_request("GET", "/api/tasks?view=all&sort=priority&limit=1000")
+        self.assertEqual(status, 200)
+        self.assertFalse(any(task["primary_source"] == f"email:{result['message_id']}" for task in tasks))
+
     def test_visual_upload_ingests_ocr_evidence_and_metadata(self) -> None:
         image_data = base64.b64encode(b"fake image bytes").decode("ascii")
         with mock.patch(
@@ -893,11 +928,13 @@ class VisualUploadContractTests(UiContractBase):
                         "content_type": "image/png",
                         "data_url": f"data:image/png;base64,{image_data}",
                         "note": "uploaded from composer",
+                        "create_tasks": True,
                     }
                 ),
             )
         self.assertEqual(status, 200)
         self.assertEqual(result["mode"], "visual_upload")
+        self.assertTrue(result["create_tasks"])
         self.assertFalse(result["external_network"])
         self.assertFalse(result["external_writes_performed"])
         self.assertEqual(result["ocr"]["modality"], "image_ocr")

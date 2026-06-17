@@ -2745,14 +2745,19 @@
   function visualUploadResultHtml(result) {
     var ocr = result.ocr || {};
     var facts = result.facts || [];
+    var createsTasks = !!result.create_tasks;
     var factText = facts.length
       ? facts.map(function (fact) {
           return (TASK_KIND_LABEL[fact.kind] || fact.kind || 'fact') + ': ' + (fact.value || '') +
             ' (' + Number(fact.confidence || 0).toFixed(2) + ')';
         }).join(' · ')
-      : '没有抽到 deadline / amount / action。';
+      : (createsTasks ? '没有抽到 deadline / amount / action。' : '未自动生成任务或日历候选。');
     var warnings = (ocr.warnings || []).length ? ' · warning: ' + (ocr.warnings || []).join(', ') : '';
-    return '<div class="dD-body">图片已作为本地视觉证据写入。只写 SQLite/evidence/task，不访问外网、不写外部日历。</div>' +
+    return '<div class="dD-body">' +
+      (createsTasks
+        ? '图片已作为本地视觉证据写入，并按你的请求生成待确认候选。'
+        : '图片已完成本地 OCR；默认只作为视觉上下文，不自动生成任务或日历事件。') +
+      ' 不访问外网、不写外部日历。</div>' +
       '<div class="dD-embed task">' +
       '<div class="dD-task-kind">OCR extracted · Needs verification</div>' +
       '<div class="etitle">' + escapeHtml(result.filename || 'uploaded image') + '</div>' +
@@ -2760,8 +2765,19 @@
         ' · ' + escapeHtml(ocr.parser || 'local_ocr') + warnings + '</div>' +
       '<div class="enote">' + escapeHtml(factText) + '</div>' +
       (ocr.text_preview ? '<div class="body-preview">' + escapeHtml(clip(ocr.text_preview, 360)) + '</div>' : '') +
-      '<div class="dD-tap-hint">新候选已进入任务/日历草稿，点击对应任务可查看证据。</div>' +
+      '<div class="dD-tap-hint">' +
+      (createsTasks ? '新候选已进入任务/日历草稿，点击对应任务可查看证据。' : '需要写入日历时，请明确说“加入日历”或“提醒我”。') +
+      '</div>' +
       '</div>';
+  }
+
+  function shouldCreateVisualTasks(question) {
+    var text = String(question || '').toLowerCase();
+    if (!text) return false;
+    if (/(不要|别|无需|不用|不需要|先别|只是|只要|只需|仅|不要.*(写|加|加入|创建|生成|日历|日程|事件|任务|待办)|don't|do not|dont|no need|only)/.test(text)) {
+      return false;
+    }
+    return /(加入|加到|写入|写到|创建|生成|安排|提醒我|提醒一下|记一下|记录一下|排到|schedule|add|create|remind).*(日历|日程|事件|提醒|任务|待办|calendar|event|reminder|todo)|((日历|日程|calendar|event).*(加入|写入|创建|生成|add|create))/.test(text);
   }
 
   function uploadVisualEvidenceFile(file, source, question) {
@@ -2779,10 +2795,15 @@
       return;
     }
     var note = String(question || '').trim();
+    var createTasks = shouldCreateVisualTasks(note);
     state.busy = true;
     clearPendingVisualAttachment();
     userVisualMessage(note, file);
-    botMessage('<div class="dD-body">正在本地 OCR 这张图片，并按你的请求把结果作为待确认视觉证据处理。</div>', { ghost: true });
+    botMessage('<div class="dD-body">' +
+      (createTasks
+        ? '正在本地 OCR 这张图片，并按你的明确请求生成待确认候选。'
+        : '正在本地 OCR 这张图片；先只作为本次聊天的视觉上下文，不自动生成事件。') +
+      '</div>', { ghost: true });
     readFileAsDataUrl(file)
       .then(function (dataUrl) {
         return fetch('/api/email/visual-upload', {
@@ -2793,7 +2814,8 @@
             content_type: file.type || 'image/png',
             data_url: dataUrl,
             subject: 'Image evidence',
-            note: note
+            note: note,
+            create_tasks: createTasks
           })
         });
       })
@@ -2807,7 +2829,11 @@
         state.emailCursor = 0;
         return refresh().then(function () {
           botMessage(visualUploadResultHtml(result));
-          offerNextTaskSuggestion({ scroll: true });
+          if (result.create_tasks && result.ingest &&
+              ((result.ingest.facts_extracted || 0) > 0 || (result.ingest.deadline_events_drafted || 0) > 0)) {
+            offerNextTaskSuggestion({ scroll: true });
+            return null;
+          }
           return askAssistant(note, { showUser: false });
         });
       })

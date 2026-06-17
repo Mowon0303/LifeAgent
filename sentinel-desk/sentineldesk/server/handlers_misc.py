@@ -126,6 +126,7 @@ def handle_email_visual_upload(h: "Handler", parsed: "ParseResult") -> None:
     if len(payload) > 8 * 1024 * 1024:
         h.send_json({"error": "image payload too large; limit is 8MB"}, status=413)
         return
+    create_tasks = body.get("create_tasks") is True
 
     result = ocr_image_bytes(payload)
     now = utc_now()
@@ -152,7 +153,39 @@ def handle_email_visual_upload(h: "Handler", parsed: "ParseResult") -> None:
         source_type="email",
         trust_label="email_evidence",
     )
-    summary = ingest_messages(h.paths, [message], ingested_at=now)
+    if create_tasks:
+        summary = ingest_messages(h.paths, [message], ingested_at=now)
+    else:
+        db.init_db(h.paths)
+        message_row_id = db.upsert_email_message(h.paths, message=message, facts=[], ingested_at=now)
+        db.insert_audit_event(
+            h.paths,
+            action="email.visual_ocr",
+            actor="system",
+            subject="email_messages",
+            capability="email_read",
+            side_effect="local_db_write",
+            allowed=True,
+            confirmation_id="",
+            metadata={
+                "messages_seen": 1,
+                "messages_persisted": 1,
+                "facts_extracted": 0,
+                "deadline_events_drafted": 0,
+                "create_tasks": False,
+            },
+            created_at=now,
+        )
+        summary = {
+            "messages_seen": 1,
+            "messages_persisted": 1,
+            "facts_extracted": 0,
+            "deadline_events_drafted": 0,
+            "message_row_ids": [message_row_id],
+            "calendar_draft_row_ids": [],
+            "confirmation_required": False,
+            "visual_only": True,
+        }
     row = next((item for item in db.list_email_messages(h.paths, limit=20) if item.get("message_id") == message_id), {})
     facts = list(row.get("facts") or [])
     daily_summary = build_daily_landing_summary(h.paths, task_limit=20, calendar_limit=20, actor="dashboard", record_audit=False)
@@ -163,6 +196,7 @@ def handle_email_visual_upload(h: "Handler", parsed: "ParseResult") -> None:
             "message_id": message_id,
             "filename": filename,
             "content_type": content_type,
+            "create_tasks": create_tasks,
             "ocr": {
                 "text_preview": result.text[:1000],
                 "text_length": len(result.text),
