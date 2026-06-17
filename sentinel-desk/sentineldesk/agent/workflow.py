@@ -109,8 +109,17 @@ def _annotate_answer(
     answer.metadata["workflow_engine"] = runtime.engine
     answer.metadata["model_provider"] = provider.provider
     answer.metadata["model"] = provider.model
-    answer.metadata["workflow_trace"] = list(state.get("workflow_trace") or [])
-    initial_plan = list(state.get("planned_tools") or [])
+    planned_override = answer.metadata.pop("_planned_tools_override", None)
+    initial_plan = list(planned_override) if isinstance(planned_override, list) else list(state.get("planned_tools") or [])
+    trace = list(state.get("workflow_trace") or [])
+    if isinstance(planned_override, list):
+        trace = [
+            {**entry, "planned_tools": initial_plan}
+            if isinstance(entry, dict) and entry.get("stage") == "tools"
+            else entry
+            for entry in trace
+        ]
+    answer.metadata["workflow_trace"] = trace
     answer.metadata["planned_tools_initial"] = initial_plan
     answer.metadata["planned_tools"] = _merge_tools(initial_plan, list(answer.tool_calls))
     return answer

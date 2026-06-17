@@ -827,6 +827,55 @@ class AskContractTests(UiContractBase):
         cited = {citation["source_id"] for citation in answer["citations"]}
         self.assertTrue(any(source.startswith("stored_email:") for source in cited))
 
+    def test_ask_sets_session_visual_instruction_for_future_images(self) -> None:
+        status, answer = self.json_request(
+            "POST",
+            "/api/ask",
+            body=json.dumps({"question": "等下把我粘贴的图都变成事件记录在日历"}),
+        )
+        self.assertEqual(status, 200)
+        self.assertEqual(answer["intent"], "general")
+        self.assertIn("本次会话指令", answer["answer"])
+        self.assertIn("set_session_visual_instruction", answer["tool_calls"])
+        instruction = answer["metadata"]["pending_visual_instruction"]
+        self.assertEqual(instruction["scope"], "session")
+        self.assertEqual(instruction["mode"], "calendar_event_from_next_images")
+        self.assertTrue(instruction["create_tasks"])
+        self.assertTrue(instruction["requires_confirmation"])
+
+    def test_ask_clears_session_visual_instruction(self) -> None:
+        status, answer = self.json_request(
+            "POST",
+            "/api/ask",
+            body=json.dumps({"question": "取消后面图片加入日历"}),
+        )
+        self.assertEqual(status, 200)
+        self.assertEqual(answer["intent"], "general")
+        self.assertIn("取消", answer["answer"])
+        self.assertIn("clear_session_visual_instruction", answer["tool_calls"])
+        self.assertTrue(answer["metadata"]["clear_pending_visual_instruction"])
+
+    def test_ask_current_image_negative_does_not_clear_future_visual_instruction(self) -> None:
+        status, answer = self.json_request(
+            "POST",
+            "/api/ask",
+            body=json.dumps(
+                {
+                    "question": "这张图不要加入日历，只看内容",
+                    "visual_context": {
+                        "message_id": "visual-upload-test",
+                        "filename": "bill.png",
+                        "confidence": 0.91,
+                        "needs_verification": True,
+                        "text_preview": "Utility Bill\nAmount due: $142.17\nPlease pay by July 8, 2026.",
+                    },
+                }
+            ),
+        )
+        self.assertEqual(status, 200)
+        self.assertNotIn("clear_pending_visual_instruction", answer["metadata"])
+        self.assertTrue(answer["metadata"]["current_visual_context"])
+
     def test_ask_uses_current_visual_context_for_this_image(self) -> None:
         status, answer = self.json_request(
             "POST",
@@ -988,6 +1037,7 @@ class VisualUploadContractTests(UiContractBase):
         self.assertEqual(status, 200)
         self.assertEqual(result["mode"], "visual_upload")
         self.assertTrue(result["create_tasks"])
+        self.assertEqual(result["create_tasks_source"], "explicit")
         self.assertFalse(result["external_network"])
         self.assertFalse(result["external_writes_performed"])
         self.assertEqual(result["ocr"]["modality"], "image_ocr")
@@ -1053,6 +1103,35 @@ class VisualUploadContractTests(UiContractBase):
         self.assertFalse(
             any(message_source in set(item.get("source_ids") or []) for item in db.list_calendar_drafts(self.paths, limit=100))
         )
+
+    def test_visual_upload_preserves_session_instruction_source(self) -> None:
+        image_data = base64.b64encode(b"fake image bytes").decode("ascii")
+        with mock.patch(
+            "sentineldesk.server.handlers_misc.ocr_image_bytes",
+            return_value=VisionOcrResult(
+                "Utility Bill\nAmount due: $142.17\nPlease pay by July 8, 2026.",
+                confidence=0.91,
+                page_count=1,
+            ),
+        ):
+            status, result = self.json_request(
+                "POST",
+                "/api/email/visual-upload",
+                body=json.dumps(
+                    {
+                        "filename": "bill.png",
+                        "content_type": "image/png",
+                        "data_url": f"data:image/png;base64,{image_data}",
+                        "note": "这张",
+                        "create_tasks": True,
+                        "create_tasks_source": "session_instruction",
+                    }
+                ),
+            )
+        self.assertEqual(status, 200)
+        self.assertTrue(result["create_tasks"])
+        self.assertEqual(result["create_tasks_source"], "session_instruction")
+        self.assertEqual(result["slot_validation"]["status"], "ready")
 
     def test_visual_upload_create_tasks_requires_title_before_drafting(self) -> None:
         image_data = base64.b64encode(b"fake image bytes").decode("ascii")
@@ -1174,10 +1253,14 @@ class CalendarPageTests(UiContractBase):
             "function uploadVisualEvidenceFile",
             "function attachVisualEvidenceFile",
             "function visualContextFromUploadResult",
+            "function handleVisualInstructionMetadata",
+            "function visualCreateTaskDecision",
             "function sendComposer",
             "pendingVisual",
             "currentVisualContext",
+            "pendingVisualInstruction",
             "visual_context",
+            "create_tasks_source",
             "请输入你要我基于图片做什么",
             "addEventListener('paste'",
             "attachVisualEvidenceFile(file, 'paste')",

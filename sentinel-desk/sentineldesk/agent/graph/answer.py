@@ -39,6 +39,9 @@ def answer_question(
     # intent_override carries the workflow's LLM-resolved intent; without it we
     # use the deterministic keyword router (the path direct/test callers take).
     intent = intent_override or classify_intent(question, previous_intent=previous_intent)
+    visual_instruction_answer = _future_visual_instruction_answer(question)
+    if visual_instruction_answer is not None:
+        return visual_instruction_answer
     visual_answer = _current_visual_answer(question, visual_context, intent=intent)
     if visual_answer is not None:
         return visual_answer
@@ -216,6 +219,32 @@ _VISUAL_EXPLICIT_TERMS = (
     "picture",
     "photo",
 )
+_FUTURE_VISUAL_TERMS = (
+    "等下",
+    "等会",
+    "待会",
+    "接下来",
+    "之后",
+    "后面",
+    "以后",
+    "later",
+    "next",
+    "following",
+    "future",
+)
+_FUTURE_VISUAL_CLEAR_TERMS = (
+    "取消",
+    "停止",
+    "不用",
+    "不要",
+    "别",
+    "清掉",
+    "忘掉",
+    "stop",
+    "cancel",
+    "clear",
+    "forget",
+)
 _VISUAL_DEICTIC_TERMS = ("这张", "这个", "刚才", "刚刚", "this", "it")
 _VISUAL_ASK_TERMS = (
     "说",
@@ -246,12 +275,65 @@ _CALENDAR_WRITE_TERMS = (
     "提醒我",
     "记一下",
     "记录一下",
+    "记录",
+    "变成",
     "schedule",
     "add",
     "create",
     "remind",
 )
 _CALENDAR_OBJECT_TERMS = ("日历", "日程", "事件", "提醒", "任务", "待办", "calendar", "event", "reminder", "todo")
+
+
+def _future_visual_instruction_answer(question: str) -> AgentAnswer | None:
+    if _clears_future_visual_instruction(question):
+        return AgentAnswer(
+            intent=Intent.GENERAL,
+            answer="已取消本次会话里的后续图片日历指令。之后图片会先作为视觉上下文，不会自动生成日历候选。",
+            confidence="medium",
+            tool_calls=("clear_session_visual_instruction",),
+            metadata={"clear_pending_visual_instruction": True, "_planned_tools_override": ["clear_session_visual_instruction"]},
+        )
+    if not _sets_future_visual_calendar_instruction(question):
+        return None
+    return AgentAnswer(
+        intent=Intent.GENERAL,
+        answer=(
+            "已记为本次会话指令：接下来你发送的图片，我会尝试从 OCR 里提取事件/截止日并生成本地日历候选。"
+            "如果缺日期、标题或动作，我会先问你补充；确认前不会写入外部日历。"
+        ),
+        confidence="medium",
+        tool_calls=("set_session_visual_instruction",),
+        metadata={
+            "pending_visual_instruction": {
+                "scope": "session",
+                "mode": "calendar_event_from_next_images",
+                "create_tasks": True,
+                "requires_confirmation": True,
+            },
+            "_planned_tools_override": ["set_session_visual_instruction"],
+        },
+    )
+
+
+def _sets_future_visual_calendar_instruction(question: str) -> bool:
+    lowered = question.casefold()
+    has_future = any(term.casefold() in lowered for term in _FUTURE_VISUAL_TERMS)
+    has_visual = any(term.casefold() in lowered for term in _VISUAL_EXPLICIT_TERMS)
+    has_write = any(term.casefold() in lowered for term in _CALENDAR_WRITE_TERMS)
+    has_calendar = any(term.casefold() in lowered for term in _CALENDAR_OBJECT_TERMS)
+    return has_future and has_visual and has_write and has_calendar
+
+
+def _clears_future_visual_instruction(question: str) -> bool:
+    lowered = question.casefold()
+    has_clear = any(term.casefold() in lowered for term in _FUTURE_VISUAL_CLEAR_TERMS)
+    has_future = any(term.casefold() in lowered for term in _FUTURE_VISUAL_TERMS) or any(
+        term in lowered for term in ("指令", "规则", "刚才")
+    )
+    has_visual = any(term.casefold() in lowered for term in _VISUAL_EXPLICIT_TERMS)
+    has_calendar = any(term.casefold() in lowered for term in _CALENDAR_OBJECT_TERMS)
+    return has_clear and has_future and has_visual and has_calendar
 
 
 def _current_visual_answer(
@@ -273,6 +355,7 @@ def _current_visual_answer(
         "filename": filename,
         "ocr_confidence": confidence,
         "needs_verification": bool(visual_context.get("needs_verification")),
+        "_planned_tools_override": ["read_current_visual_context"],
     }
     if _asks_visual_write_status(question):
         status_answer = _visual_write_status_answer(visual_context)
@@ -285,7 +368,11 @@ def _current_visual_answer(
             uncertain=True,
             metadata=metadata,
         )
-    if intent == Intent.CALENDAR_ACTION and _looks_like_calendar_write_request(question):
+    if (
+        intent == Intent.CALENDAR_ACTION
+        and _looks_like_calendar_write_request(question)
+        and not _looks_like_visual_read_only_request(question)
+    ):
         return None
 
     if not text:
@@ -331,6 +418,13 @@ def _looks_like_calendar_write_request(question: str) -> bool:
         any(term.casefold() in lowered for term in _CALENDAR_WRITE_TERMS)
         and any(term.casefold() in lowered for term in _CALENDAR_OBJECT_TERMS)
     )
+
+
+def _looks_like_visual_read_only_request(question: str) -> bool:
+    lowered = question.casefold()
+    negative_terms = ("不要", "别", "无需", "不用", "不需要", "先别", "don't", "do not", "no need")
+    read_terms = ("只看", "只读", "内容", "说了什么", "读", "识别", "总结", "read", "summarize", "what")
+    return any(term in lowered for term in negative_terms) or any(term in lowered for term in read_terms)
 
 
 def _asks_visual_write_status(question: str) -> bool:

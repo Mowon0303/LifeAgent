@@ -608,6 +608,7 @@
     eventCategory: {},        // eventId -> category key, localStorage-backed
     pendingVisual: null,      // composer-attached image; uploaded only when user sends text
     currentVisualContext: null, // last sent image OCR summary for visual follow-up turns
+    pendingVisualInstruction: null, // session-only directive for future pasted images
     busy: false
   };
   state.categories = loadCategories();
@@ -2648,6 +2649,7 @@
           return;
         }
         askHistory.push({ question: question, intent: answer.intent || '', answer: String(answer.answer || '') });
+        handleVisualInstructionMetadata(answer.metadata || {});
         if (askHistory.length > 20) askHistory = askHistory.slice(-20);
         var cards = answer.metadata && answer.metadata.cards;
         var hasCards = cards && cards.length;
@@ -2744,6 +2746,18 @@
     });
   }
 
+  function handleVisualInstructionMetadata(metadata) {
+    if (!metadata) return;
+    if (metadata.clear_pending_visual_instruction) {
+      state.pendingVisualInstruction = null;
+      showToast('已取消后续图片日历指令。');
+    }
+    if (metadata.pending_visual_instruction) {
+      state.pendingVisualInstruction = metadata.pending_visual_instruction;
+      showToast('已记录为本次会话的图片处理指令。');
+    }
+  }
+
   function visualContextFromUploadResult(result) {
     result = result || {};
     var ocr = result.ocr || {};
@@ -2767,6 +2781,7 @@
     var ocr = result.ocr || {};
     var facts = result.facts || [];
     var createsTasks = !!result.create_tasks;
+    var source = result.create_tasks_source || '';
     var slot = result.slot_validation || {};
     var needsClarification = createsTasks && slot.status && slot.status !== 'ready';
     var factText = facts.length
@@ -2782,7 +2797,9 @@
       (needsClarification
         ? '图片已完成本地 OCR，但创建日历候选前还需要补充信息。'
         : createsTasks
-        ? '图片已作为本地视觉证据写入，并按你的请求生成待确认候选。'
+        ? (source === 'session_instruction'
+          ? '图片已作为本地视觉证据写入，并按本次会话指令生成待确认候选。'
+          : '图片已作为本地视觉证据写入，并按你的请求生成待确认候选。')
         : '图片已完成本地 OCR；默认只作为视觉上下文，不自动生成任务或日历事件。') +
       ' 不访问外网、不写外部日历。</div>' +
       '<div class="dD-embed task">' +
@@ -2800,13 +2817,34 @@
       '</div>';
   }
 
-  function shouldCreateVisualTasks(question) {
+  function blocksVisualTaskCreation(question) {
     var text = String(question || '').toLowerCase();
-    if (!text) return false;
-    if (/(不要|别|无需|不用|不需要|先别|只是|只要|只需|仅|不要.*(写|加|加入|创建|生成|日历|日程|事件|任务|待办)|don't|do not|dont|no need|only)/.test(text)) {
-      return false;
-    }
+    return /(不要|别|无需|不用|不需要|先别|只是|只要|只需|仅|不要.*(写|加|加入|创建|生成|日历|日程|事件|任务|待办)|don't|do not|dont|no need|only)/.test(text);
+  }
+
+  function hasExplicitVisualCreateIntent(question) {
+    var text = String(question || '').toLowerCase();
     return /(加入|加到|写入|写到|创建|生成|安排|提醒我|提醒一下|记一下|记录一下|排到|schedule|add|create|remind).*(日历|日程|事件|提醒|任务|待办|calendar|event|reminder|todo)|((日历|日程|calendar|event).*(加入|写入|创建|生成|add|create))/.test(text);
+  }
+
+  function isVisualReadOnlyRequest(question) {
+    var text = String(question || '').toLowerCase();
+    if (hasExplicitVisualCreateIntent(text)) return false;
+    return /(说了什么|什么内容|内容是什么|什么意思|读一下|识别|总结|看一下|extract|read|summarize|what does|what is|mean)/.test(text);
+  }
+
+  function visualCreateTaskDecision(question) {
+    var text = String(question || '').trim();
+    if (!text || blocksVisualTaskCreation(text)) return { createTasks: false, source: 'visual_only' };
+    if (hasExplicitVisualCreateIntent(text)) return { createTasks: true, source: 'explicit' };
+    if (state.pendingVisualInstruction && state.pendingVisualInstruction.create_tasks && !isVisualReadOnlyRequest(text)) {
+      return { createTasks: true, source: 'session_instruction' };
+    }
+    return { createTasks: false, source: 'visual_only' };
+  }
+
+  function shouldCreateVisualTasks(question) {
+    return visualCreateTaskDecision(question).createTasks;
   }
 
   function uploadVisualEvidenceFile(file, source, question) {
@@ -2824,13 +2862,16 @@
       return;
     }
     var note = String(question || '').trim();
-    var createTasks = shouldCreateVisualTasks(note);
+    var createDecision = visualCreateTaskDecision(note);
+    var createTasks = createDecision.createTasks;
     state.busy = true;
     clearPendingVisualAttachment();
     userVisualMessage(note, file);
     botMessage('<div class="dD-body">' +
       (createTasks
-        ? '正在本地 OCR 这张图片，并按你的明确请求生成待确认候选。'
+        ? (createDecision.source === 'session_instruction'
+          ? '正在本地 OCR 这张图片，并按本次会话指令生成待确认候选。'
+          : '正在本地 OCR 这张图片，并按你的明确请求生成待确认候选。')
         : '正在本地 OCR 这张图片；先只作为本次聊天的视觉上下文，不自动生成事件。') +
       '</div>', { ghost: true });
     readFileAsDataUrl(file)
@@ -2844,7 +2885,8 @@
             data_url: dataUrl,
             subject: 'Image evidence',
             note: note,
-            create_tasks: createTasks
+            create_tasks: createTasks,
+            create_tasks_source: createDecision.source
           })
         });
       })

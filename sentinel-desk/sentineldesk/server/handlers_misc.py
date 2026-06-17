@@ -132,6 +132,7 @@ def handle_email_visual_upload(h: "Handler", parsed: "ParseResult") -> None:
         h.send_json({"error": "image payload too large; limit is 8MB"}, status=413)
         return
     create_tasks = body.get("create_tasks") is True
+    create_tasks_source = str(body.get("create_tasks_source") or ("explicit" if create_tasks else "visual_only"))[:80]
 
     result = ocr_image_bytes(payload)
     now = utc_now()
@@ -192,6 +193,7 @@ def handle_email_visual_upload(h: "Handler", parsed: "ParseResult") -> None:
                 "facts_extracted": len(persisted_facts),
                 "deadline_events_drafted": len(calendar_row_ids),
                 "create_tasks": True,
+                "create_tasks_source": create_tasks_source,
                 "slot_validation_status": slot_validation.status,
                 "missing_fields": list(slot_validation.missing_fields),
             },
@@ -225,6 +227,7 @@ def handle_email_visual_upload(h: "Handler", parsed: "ParseResult") -> None:
                 "facts_extracted": 0,
                 "deadline_events_drafted": 0,
                 "create_tasks": False,
+                "create_tasks_source": create_tasks_source,
             },
             created_at=now,
         )
@@ -249,6 +252,7 @@ def handle_email_visual_upload(h: "Handler", parsed: "ParseResult") -> None:
             "filename": filename,
             "content_type": content_type,
             "create_tasks": create_tasks,
+            "create_tasks_source": create_tasks_source,
             "slot_validation": slot_validation.to_dict() if slot_validation is not None else {"status": "not_requested"},
             "ocr": {
                 "text_preview": result.text[:1000],
