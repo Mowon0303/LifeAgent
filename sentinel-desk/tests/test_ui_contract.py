@@ -1308,6 +1308,71 @@ class VisualUploadContractTests(UiContractBase):
         self.assertTrue(any(f"email:{first['message_id']}" in set(item.get("source_ids") or []) for item in drafts))
         self.assertTrue(any(f"email:{second['message_id']}" in set(item.get("source_ids") or []) for item in drafts))
 
+    def test_visual_batch_draft_reports_items_that_need_clarification(self) -> None:
+        missing_date_image = base64.b64encode(b"fake image bytes missing date").decode("ascii")
+        ready_image = base64.b64encode(b"fake image bytes ready").decode("ascii")
+        with mock.patch(
+            "sentineldesk.server.handlers_misc.ocr_image_bytes",
+            side_effect=[
+                VisionOcrResult(
+                    "Utility Bill\nAmount due: $142.17\nPlease pay soon.",
+                    confidence=0.91,
+                    page_count=1,
+                ),
+                VisionOcrResult(
+                    "School Form\nSubmit by July 10, 2026.",
+                    confidence=0.87,
+                    page_count=1,
+                ),
+            ],
+        ):
+            status, missing_date = self.json_request(
+                "POST",
+                "/api/email/visual-upload",
+                body=json.dumps(
+                    {
+                        "filename": "bill.png",
+                        "content_type": "image/png",
+                        "data_url": f"data:image/png;base64,{missing_date_image}",
+                        "note": "先只看看这张",
+                    }
+                ),
+            )
+            self.assertEqual(status, 200)
+            status, ready = self.json_request(
+                "POST",
+                "/api/email/visual-upload",
+                body=json.dumps(
+                    {
+                        "filename": "school.png",
+                        "content_type": "image/png",
+                        "data_url": f"data:image/png;base64,{ready_image}",
+                        "note": "先只看看这张",
+                    }
+                ),
+            )
+            self.assertEqual(status, 200)
+
+        status, result = self.json_request(
+            "POST",
+            "/api/email/visual-batch-draft",
+            body=json.dumps({"message_ids": [missing_date["message_id"], ready["message_id"]]}),
+        )
+        self.assertEqual(status, 200)
+        self.assertEqual(result["processed_count"], 2)
+        self.assertEqual(result["ready_count"], 1)
+        self.assertEqual(result["needs_clarification_count"], 1)
+        self.assertEqual(result["ingest"]["deadline_events_drafted"], 1)
+        by_message = {item["message_id"]: item for item in result["results"]}
+        self.assertEqual(by_message[missing_date["message_id"]]["slot_validation"]["status"], "needs_clarification")
+        self.assertIn("date", by_message[missing_date["message_id"]]["slot_validation"]["missing_fields"])
+        self.assertEqual(by_message[ready["message_id"]]["slot_validation"]["status"], "ready")
+        drafts = db.list_calendar_drafts(self.paths, limit=100)
+        self.assertFalse(
+            any(f"email:{missing_date['message_id']}" in set(item.get("source_ids") or []) for item in drafts)
+        )
+        self.assertTrue(any(f"email:{ready['message_id']}" in set(item.get("source_ids") or []) for item in drafts))
+
     def test_visual_batch_draft_reports_missing_images_without_crashing(self) -> None:
         status, result = self.json_request(
             "POST",
@@ -1486,12 +1551,17 @@ class CalendarPageTests(UiContractBase):
             "visualCounter",
             "pendingVisualInstruction",
             "pendingVisualClarification",
+            "pendingVisualClarificationQueue",
             "visual_context",
             "visual_contexts",
             "visual_label",
             "create_tasks_source",
             "/api/email/visual-clarify",
             "/api/email/visual-batch-draft",
+            "function visualClarificationPendingFromResult",
+            "function visualClarificationPromptHtml",
+            "function queueBatchVisualClarifications",
+            "function advanceVisualClarificationQueue",
             "请输入你要我基于图片做什么",
             "addEventListener('paste'",
             "attachVisualEvidenceFile(file, 'paste')",

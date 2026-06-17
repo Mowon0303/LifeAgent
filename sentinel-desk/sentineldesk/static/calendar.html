@@ -612,6 +612,7 @@
     visualCounter: 0,
     pendingVisualInstruction: null, // session-only directive for future pasted images
     pendingVisualClarification: null, // existing visual evidence waiting for missing slots
+    pendingVisualClarificationQueue: [], // batch visual evidence still waiting for missing slots
     busy: false
   };
   state.categories = loadCategories();
@@ -2857,16 +2858,56 @@
     return single ? [single] : [];
   }
 
-  function updatePendingVisualClarification(result, visualContext) {
+  function visualClarificationPendingFromResult(result, visualContext) {
     result = result || {};
     var slot = result.slot_validation || {};
-    if (result.create_tasks && slot.status && slot.status !== 'ready') {
-      state.pendingVisualClarification = {
-        message_id: result.message_id || '',
-        filename: result.filename || '',
-        slot_validation: slot,
-        visualContext: visualContext || visualContextFromUploadResult(result)
-      };
+    if (!(result.create_tasks && slot.status && slot.status !== 'ready')) return null;
+    var context = visualContext || visualContextFromUploadResult(result);
+    return {
+      message_id: result.message_id || '',
+      filename: result.filename || '',
+      slot_validation: slot,
+      visualContext: context
+    };
+  }
+
+  function visualClarificationPromptHtml(pending, prefix) {
+    pending = pending || {};
+    var context = pending.visualContext || {};
+    var label = context.visual_label || pending.filename || '这张图';
+    var slot = pending.slot_validation || {};
+    var question = slot.question || '请补充缺失信息后再生成日历候选。';
+    return '<div class="dD-embed task">' +
+      '<div class="dD-task-kind">Needs clarification · ' + escapeHtml(label) + '</div>' +
+      '<div class="etitle">' + escapeHtml(prefix || '需要补充信息') + '</div>' +
+      '<div class="enote">' + escapeHtml(question) + '</div>' +
+      '<div class="dD-tap-hint">直接回复缺失信息即可，不需要重新上传图片。</div>' +
+      '</div>';
+  }
+
+  function advanceVisualClarificationQueue() {
+    state.pendingVisualClarification = state.pendingVisualClarificationQueue.shift() || null;
+    return state.pendingVisualClarification;
+  }
+
+  function queueBatchVisualClarifications(result) {
+    state.pendingVisualClarification = null;
+    state.pendingVisualClarificationQueue = [];
+    (result.results || []).forEach(function (item) {
+      var slot = item.slot_validation || {};
+      if (slot.status !== 'needs_clarification') return;
+      var context = state.visualContexts.find(function (ctx) { return ctx.message_id === item.message_id; }) ||
+        rememberVisualContext(visualContextFromUploadResult(item));
+      var pending = visualClarificationPendingFromResult(item, context);
+      if (pending && pending.message_id) state.pendingVisualClarificationQueue.push(pending);
+    });
+    return advanceVisualClarificationQueue();
+  }
+
+  function updatePendingVisualClarification(result, visualContext) {
+    var pending = visualClarificationPendingFromResult(result, visualContext);
+    if (pending) {
+      state.pendingVisualClarification = pending;
       return;
     }
     if (result.create_tasks || result.mode === 'visual_clarification') {
@@ -2990,13 +3031,18 @@
         visualContext = rememberVisualContext(visualContext);
         result.visual_label = visualContext.visual_label || '';
         updatePendingVisualClarification(result, visualContext);
+        var nextPending = null;
+        if (!(result.create_tasks && result.slot_validation && result.slot_validation.status !== 'ready')) {
+          nextPending = advanceVisualClarificationQueue();
+        }
         if (result.daily_summary) state.daily = result.daily_summary;
         state.taskView = 'all';
         state.taskGroup = 'unread';
         state.taskCursor = 0;
         state.emailCursor = 0;
         return refresh().then(function () {
-          botMessage(visualUploadResultHtml(result));
+          botMessage(visualUploadResultHtml(result) +
+            (nextPending ? visualClarificationPromptHtml(nextPending, '下一张图还需要补充') : ''));
           if (result.create_tasks && result.slot_validation && result.slot_validation.status !== 'ready') {
             return null;
           }
@@ -3036,7 +3082,10 @@
       '<div class="etitle">多图日历候选</div>' +
       '<div class="enote">' + escapeHtml(lines.join(' · ') || '没有可处理的图片。') + '</div>' +
       '<div class="dD-tap-hint">需要补充的图片请直接说明图号和缺失信息。</div>' +
-      '</div>';
+      '</div>' +
+      (state.pendingVisualClarification
+        ? visualClarificationPromptHtml(state.pendingVisualClarification, '先补充这一张')
+        : '');
   }
 
   function sendVisualBatchDraft(question) {
@@ -3067,6 +3116,7 @@
           context.text_preview = refreshed.text_preview || context.text_preview || '';
           context.confidence = refreshed.confidence || context.confidence || 0;
         });
+        queueBatchVisualClarifications(result);
         if (result.daily_summary) state.daily = result.daily_summary;
         state.taskView = 'all';
         state.taskGroup = 'unread';
@@ -3106,6 +3156,7 @@
     var createTasks = createDecision.createTasks;
     state.busy = true;
     state.pendingVisualClarification = null;
+    state.pendingVisualClarificationQueue = [];
     clearPendingVisualAttachment();
     userVisualMessage(note, file);
     botMessage('<div class="dD-body">' +
@@ -3186,9 +3237,10 @@
     }
     if (state.pendingVisualClarification) {
       if (isCancelVisualClarification(text)) {
-        state.pendingVisualClarification = null;
         userMessage(text);
-        botMessage('<div class="dD-body">已取消这张图的补充流程；没有生成新的日历候选。</div>');
+        var nextPending = advanceVisualClarificationQueue();
+        botMessage('<div class="dD-body">已取消这张图的补充流程；没有生成新的日历候选。</div>' +
+          (nextPending ? visualClarificationPromptHtml(nextPending, '下一张图还需要补充') : ''));
         return;
       }
       if (shouldUseVisualClarification(text)) {
