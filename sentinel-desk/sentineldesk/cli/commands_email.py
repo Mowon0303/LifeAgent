@@ -19,9 +19,17 @@ from ..email.ingest import (
     reprocess_stored_messages,
     stored_email_messages,
 )
+from ..email.imap import ImapAccount, ImapSyncError, resolve_imap_account
 from ..email.models import EmailMessage
 from ..gmail_sync import DEFAULT_DAILY_GMAIL_QUERY, run_gmail_readonly_sync
 from ..gmail_sync_diagnostics import record_gmail_sync_failure
+from ..imap_sync import (
+    IMAP_CONFIG_EXAMPLE,
+    check_imap_account,
+    configured_imap_accounts,
+    imap_failure_payload,
+    run_imap_sync_accounts,
+)
 from .common import paths_from_args, print_json
 
 
@@ -93,6 +101,71 @@ def cmd_email_sync_gmail(args: argparse.Namespace) -> int:
     return 0
 
 
+def cmd_email_sync_imap(args: argparse.Namespace) -> int:
+    paths = paths_from_args(args)
+    ensure_dirs(paths)
+    db.init_db(paths)
+    accounts = _imap_accounts_or_report(paths, args)
+    if accounts is None:
+        return 1
+    if args.check:
+        checks: list[dict[str, object]] = []
+        for account in accounts:
+            try:
+                checks.append(check_imap_account(account))
+            except Exception as error:
+                checks.append(imap_failure_payload(account, error))
+        print_json({"checks": checks, "external_writes_performed": False})
+        return 1 if any("error" in item for item in checks) else 0
+    summary = run_imap_sync_accounts(
+        paths,
+        accounts,
+        query=args.query or "",
+        since=args.since,
+        limit=args.limit,
+        actor="user",
+        command="email sync-imap",
+    )
+    print_json(summary)
+    return 1 if summary["accounts_failed"] else 0
+
+
+def _imap_accounts_or_report(paths: Paths, args: argparse.Namespace) -> list[ImapAccount] | None:
+    """--account picks one configured mailbox (or describes an ad-hoc one with
+    the override flags); without it, every [[imap.accounts]] entry is used."""
+    account_arg = getattr(args, "imap_account", None)
+    try:
+        configured = configured_imap_accounts(paths)
+        if account_arg:
+            matches = [account for account in configured if account.address == account_arg.strip().lower()]
+            accounts = matches or [
+                resolve_imap_account(
+                    account_arg,
+                    provider=args.provider or "",
+                    host=args.host or "",
+                    port=args.port or 0,
+                    password_env=args.password_env or "",
+                    username=args.username or "",
+                    folder=args.folder or "",
+                )
+            ]
+        else:
+            accounts = configured
+    except ImapSyncError as error:
+        print_json({"error": error.kind, "message": str(error), "hint": error.hint})
+        return None
+    if not accounts:
+        print_json(
+            {
+                "error": "no_imap_accounts",
+                "message": f"No mailboxes configured. Add [[imap.accounts]] entries to {paths.config}, or pass --account.",
+                "example_config": IMAP_CONFIG_EXAMPLE,
+            }
+        )
+        return None
+    return accounts
+
+
 def cmd_email_reprocess(args: argparse.Namespace) -> int:
     paths = paths_from_args(args)
     ensure_dirs(paths)
@@ -110,10 +183,11 @@ def cmd_daily_run(args: argparse.Namespace) -> int:
     paths = paths_from_args(args)
     ensure_dirs(paths)
     db.init_db(paths)
-    if args.email_json and args.sync_gmail:
-        print_json({"error": "Use either --email-json or --sync-gmail, not both."})
+    if sum(bool(flag) for flag in (args.email_json, args.sync_gmail, args.sync_imap)) > 1:
+        print_json({"error": "Use only one of --email-json, --sync-gmail, --sync-imap."})
         return 1
     sync_summary: dict[str, object] | None = None
+    imap_failed = False
     if args.email_json:
         fixture_dates = bool(getattr(args, "fixture_dates", False))
         connector = LocalJsonEmailConnector(args.email_json, materialize_date_tokens=fixture_dates)
@@ -175,6 +249,22 @@ def cmd_daily_run(args: argparse.Namespace) -> int:
             )
             return 1
         sync_summary = {**sync_summary, "oauth": _redacted_daily_oauth_summary(sync_summary.get("oauth", {}))}
+    elif args.sync_imap:
+        args.imap_account = None
+        accounts = _imap_accounts_or_report(paths, args)
+        if accounts is None:
+            return 1
+        imap_summary = run_imap_sync_accounts(
+            paths,
+            accounts,
+            query=args.query or "",
+            since=args.since,
+            limit=args.limit,
+            actor=args.actor,
+            command="daily run --sync-imap",
+        )
+        imap_failed = bool(imap_summary["accounts_failed"])
+        sync_summary = _redacted_daily_imap_summary(imap_summary)
     if args.reprocess_stored:
         reprocess_summary = reprocess_stored_messages(
             paths,
@@ -200,7 +290,7 @@ def cmd_daily_run(args: argparse.Namespace) -> int:
             google_token_env=args.token_env,
         )
     )
-    return 0
+    return 1 if imap_failed else 0
 
 
 def _daily_embed_step(paths: Paths, *, force: bool) -> dict[str, object] | None:
@@ -220,3 +310,28 @@ def _redacted_daily_oauth_summary(summary: dict[str, object]) -> dict[str, objec
     if safe.get("account_id"):
         safe["account_id"] = "[REDACTED_CONNECTOR_METADATA]"
     return safe
+
+
+def _redacted_daily_imap_summary(summary: dict[str, object]) -> dict[str, object]:
+    """The daily summary masks mailbox addresses (y***@qq.com) and drops
+    cursors, matching the Gmail path's connector-metadata redaction."""
+    safe = dict(summary)
+    for key in ("accounts", "failures"):
+        rows = []
+        for row in summary.get(key) or []:
+            row = dict(row)
+            address = str(row.get("account") or "")
+            masked = _mask_address(address)
+            row["account"] = masked
+            if row.get("cursor"):
+                row["cursor"] = "[REDACTED_CONNECTOR_METADATA]"
+            if address and row.get("message"):
+                row["message"] = str(row["message"]).replace(address, masked)
+            rows.append(row)
+        safe[key] = rows
+    return safe
+
+
+def _mask_address(address: str) -> str:
+    local, _, domain = address.partition("@")
+    return f"{local[:1]}***@{domain}" if domain else "[REDACTED_CONNECTOR_METADATA]"

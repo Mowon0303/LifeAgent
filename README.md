@@ -178,6 +178,39 @@ python3 -B -m sentineldesk --home .demo daily run --sync-gmail --account user@ex
 
 `daily run` summarizes stored mail, extracted task queue, local calendar drafts, connector readiness, and next safe actions. It never performs external calendar writes.
 
+### Any mailbox over IMAP
+
+Gmail, QQ Mail, 163/126/yeah, iCloud, Yahoo, and Tencent Exmail can all be read over
+readonly IMAP with an app password or authorization code (授权码) — no Google Cloud
+project or OAuth consent screen. The folder is opened with `EXAMINE` and bodies are
+fetched with `BODY.PEEK`, so syncing never marks mail as read. Outlook/Hotmail is not
+supported: Microsoft accepts only OAuth over IMAP.
+
+List the mailboxes in `<home>/config.toml` (the provider is inferred from the domain):
+
+```toml
+[[imap.accounts]]
+address = "you@qq.com"        # password from SENTINEL_IMAP_PASSWORD_QQ
+
+[[imap.accounts]]
+address = "you@gmail.com"     # password from SENTINEL_IMAP_PASSWORD_GMAIL
+```
+
+Put each app password in its environment variable, then check the logins and sync:
+
+```powershell
+$env:SENTINEL_IMAP_PASSWORD_QQ = "<authorization code>"
+.\.agent-venv\Scripts\python.exe -B -m sentineldesk email sync-imap --check
+.\.agent-venv\Scripts\python.exe -B -m sentineldesk daily run --sync-imap
+```
+
+The first sync reads the newest `--limit` messages from the last 30 days (`--since
+YYYY-MM-DD` to go further back); later syncs fetch only new mail, oldest first, and
+report anything still pending. Two accounts on the same provider need distinct
+`password_env` values. Verified against a scripted local IMAP server through the real
+`imaplib`; not yet against a live mailbox. The extractor is still English-centric: a
+Chinese bill yields its ￥ amount, but `2026年10月15日前缴费` is not yet read as a deadline.
+
 Apply extractor fixes to already stored local evidence without another inbox refresh:
 
 ```bash

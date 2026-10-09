@@ -37,6 +37,7 @@ from .commands_email import (
     cmd_email_reprocess,
     cmd_email_scan,
     cmd_email_sync_gmail,
+    cmd_email_sync_imap,
 )
 from .commands_inspect import (
     cmd_approvals_list,
@@ -174,6 +175,11 @@ def build_parser() -> argparse.ArgumentParser:
     daily_run.add_argument("--email-json", help="Optional local JSON email export to ingest before building the daily queue")
     daily_run.add_argument("--fixture-dates", action="store_true", help=FIXTURE_DATES_HELP)
     daily_run.add_argument("--sync-gmail", action="store_true", help="Explicitly refresh Gmail through readonly OAuth before summarizing")
+    daily_run.add_argument(
+        "--sync-imap",
+        action="store_true",
+        help="Explicitly refresh every [[imap.accounts]] mailbox in config.toml over readonly IMAP before summarizing",
+    )
     daily_run.add_argument("--query", help="Optional email/Gmail search query for this refresh")
     daily_run.add_argument("--since", help="Override incremental Gmail cursor/date. Defaults to stored connector cursor.")
     daily_run.add_argument("--limit", type=int, default=50)
@@ -278,6 +284,32 @@ def build_parser() -> argparse.ArgumentParser:
     email_sync_gmail.add_argument("--credentials-env", default="SENTINEL_GOOGLE_CREDENTIALS_JSON")
     email_sync_gmail.add_argument("--token-env", default="SENTINEL_GOOGLE_TOKEN_JSON")
     email_sync_gmail.set_defaults(func=cmd_email_sync_gmail)
+    email_sync_imap = email_sub.add_parser(
+        "sync-imap",
+        help="Sync mailboxes over readonly IMAP (Gmail, QQ, 163/126, iCloud, Yahoo, ...) with app passwords",
+    )
+    email_sync_imap.add_argument(
+        "--account",
+        dest="imap_account",
+        help="One mailbox address. Defaults to every [[imap.accounts]] entry in config.toml",
+    )
+    email_sync_imap.add_argument("--check", action="store_true", help="Only log in and open the folder readonly; fetch nothing")
+    email_sync_imap.add_argument("--query", help="Optional filter: Gmail search syntax on Gmail, any-term match elsewhere")
+    email_sync_imap.add_argument(
+        "--since",
+        help="YYYY-MM-DD to (re)read from that date. Defaults to the stored cursor, or the last 30 days on first sync",
+    )
+    email_sync_imap.add_argument("--limit", type=int, default=50, help="Max messages fetched per mailbox per run")
+    email_sync_imap.add_argument("--provider", help="Ad-hoc --account only: provider preset when the domain is not recognized")
+    email_sync_imap.add_argument("--host", help="Ad-hoc --account only: IMAP server host")
+    email_sync_imap.add_argument("--port", type=int, help="Ad-hoc --account only: IMAP SSL port (default 993)")
+    email_sync_imap.add_argument("--username", help="Ad-hoc --account only: login name when it differs from the address")
+    email_sync_imap.add_argument("--folder", help="Ad-hoc --account only: folder to read (default INBOX)")
+    email_sync_imap.add_argument(
+        "--password-env",
+        help="Ad-hoc --account only: env var holding the app password (default SENTINEL_IMAP_PASSWORD_<PROVIDER>)",
+    )
+    email_sync_imap.set_defaults(func=cmd_email_sync_imap)
     email_reprocess = email_sub.add_parser("reprocess", help="Re-run current extractors over stored local email evidence")
     email_reprocess.add_argument("--limit", type=int, default=500)
     email_reprocess.add_argument("--no-calendar-drafts", action="store_true", help="Update stored facts without upserting local calendar drafts")

@@ -331,7 +331,7 @@ class CliDbTests(unittest.TestCase):
                 ]
             )
         self.assertEqual(code, 1)
-        self.assertIn("Use either --email-json or --sync-gmail", json.loads(output.getvalue())["error"])
+        self.assertIn("Use only one of --email-json, --sync-gmail", json.loads(output.getvalue())["error"])
 
     def test_watch_add_registers_target(self) -> None:
         self.assertEqual(main(["--home", self.home, "init"]), 0)

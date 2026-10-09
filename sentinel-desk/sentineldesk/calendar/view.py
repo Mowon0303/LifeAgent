@@ -143,7 +143,7 @@ def _source_trust(source_ids: list[str], evidence_uri: str) -> str:
     joined = " ".join([*source_ids, evidence_uri]).lower()
     if "portal" in joined or "run_" in joined:
         return "portal_verified"
-    if "gmail:" in joined or "email:" in joined:
+    if "gmail:" in joined or "email:" in joined or "imap:" in joined:
         return "email_evidence"
     if "rag:" in joined or "doc:" in joined:
         return "trusted_doc_context"
